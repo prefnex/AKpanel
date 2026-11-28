@@ -59,7 +59,7 @@ export function CommandMenu({ nav, actions = [], onLogout }) {
         {Object.entries(groups).map(([group, items]) => (
           <CommandGroup key={group} heading={group}>
             {items.map((p) => (
-              <CommandItem key={p.url} value={`${p.parent || ''} ${p.title} ${p.url}`} onSelect={() => run(() => navigate(p.url))}>
+              <CommandItem key={p.url} value={`${p.parent || ''} ${p.title} ${p.url}`} onSelect={() => run(() => (p.newTab ? window.open(p.url, '_blank', 'noopener') : navigate(p.url)))}>
                 {p.icon && <p.icon className="mr-2 h-4 w-4 text-muted-foreground" />}
                 <span>{p.parent ? <span className="text-muted-foreground">{p.parent} / </span> : null}{p.title}</span>
                 <CommandShortcut><CornerDownLeft className="h-3 w-3" /></CommandShortcut>

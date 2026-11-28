@@ -1,0 +1,6 @@
+FROM ubuntu:26.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y systemd systemd-sysv curl ca-certificates sudo procps iproute2 cron git && rm -rf /var/lib/apt/lists/*
+RUN systemctl mask getty@tty1.service console-getty.service systemd-logind.service systemd-remount-fs.service sys-kernel-config.mount sys-kernel-debug.mount systemd-udevd.service systemd-udev-trigger.service >/dev/null 2>&1 || true
+STOPSIGNAL SIGRTMIN+3
+ENTRYPOINT ["/sbin/init"]

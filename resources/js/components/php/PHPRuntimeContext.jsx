@@ -40,6 +40,7 @@ export function PHPRuntimeProvider({ children }) {
   const installed = useMemo(() => all.filter((v) => v.is_installed), [all]);
   const cli = versionsQuery.data?.cli || {};
   const serverDefault = versionsQuery.data?.default || '';
+  const toolsVersion = versionsQuery.data?.tools || '';
 
   const requested = params.get('v') || '';
   const selectedVer = [requested, readStored(), serverDefault, installed[0]?.version]
@@ -104,11 +105,22 @@ export function PHPRuntimeProvider({ children }) {
     }
   }, [openTask]);
 
+  // Re-check / repair the PHP package repository (live log in the task dialog).
+  const startRepoCheck = useCallback(async () => {
+    try {
+      openTask(await api.post('/api/php/repo/check'));
+      return true;
+    } catch (err) {
+      toast.error(err.message, { duration: 12000 });
+      return false;
+    }
+  }, [openTask]);
+
   const value = {
     navigate,
-    versionsQuery, all, installed, cli, serverDefault,
+    versionsQuery, all, installed, cli, serverDefault, toolsVersion,
     selectedVer, setSelectedVer, current, refresh,
-    task, setTask, startInstall, startUninstall,
+    task, setTask, startInstall, startUninstall, startRepoCheck,
   };
 
   return <PHPRuntimeContext.Provider value={value}>{children}</PHPRuntimeContext.Provider>;

@@ -25,6 +25,8 @@ func registerPHPRoutes(phpController *controllers.PHPController) {
 	facades.Route().Get("/api/php/packages", phpController.Packages)
 	facades.Route().Get("/api/php/usage", phpController.Usage)
 	facades.Route().Post("/api/php/uninstall", phpController.Uninstall)
+	facades.Route().Get("/api/php/repo", phpController.RepoStatus)
+	facades.Route().Post("/api/php/repo/check", phpController.RepoCheck)
 	facades.Route().Post("/api/php/cli/default", phpController.SetDefaultCLI)
 	facades.Route().Post("/api/php/fpm/default", phpController.SetDefaultFPM)
 }

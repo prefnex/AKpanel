@@ -1,329 +1,141 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  Server, 
-  Plus, 
-  Trash2, 
-  Key, 
-  Folder, 
-  ShieldCheck, 
-  Copy, 
-  Check, 
-  RefreshCw, 
-  Lock, 
-  Terminal, 
-  Globe, 
-  UserCheck, 
-  HelpCircle 
-} from 'lucide-react';
-import { Button } from '../../components/ui/button';
-import { Input } from '../../components/ui/input';
-import { Badge } from '../../components/ui/badge';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../../components/ui/dialog';
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import { FolderOpen, Loader2, Plus, Server, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Skeleton } from '@/components/ui/skeleton';
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from '@/components/ui/dialog';
+import PageHeader from '@/components/app/PageHeader';
+import ConfirmDialog from '@/components/app/ConfirmDialog';
+import { api } from '@/lib/api';
+import { CopyButton, DetailRow, PasswordInput } from './clientUI';
 
-export default function ClientFTPPage({ showToast, username, serverIP }) {
-  const [ftpUsers, setFTPUsers] = useState([]);
-  const [serverInfo, setServerInfo] = useState({ host: serverIP || '', port: 21, tls_enabled: false });
-  const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const [copiedField, setCopiedField] = useState(null);
+export default function ClientFTPPage({ username, serverIP }) {
+  const qc = useQueryClient();
+  const [adding, setAdding] = useState(false);
+  const [form, setForm] = useState({ user: '', password: '', dir: '', quota: 1024 });
+  const [deleting, setDeleting] = useState(null);
 
-  const [newFTPUser, setNewFTPUser] = useState('');
-  const [newFTPPass, setNewFTPPass] = useState('');
-  const [newSubDir, setNewSubDir] = useState('/public_html');
-  const [newQuotaMB, setNewQuotaMB] = useState(1024);
+  const q = useQuery({ queryKey: ['client', 'ftp'], queryFn: () => api.get('/api/client/ftp') });
+  const users = q.data?.data || q.data?.ftp_users || [];
+  const server = q.data?.server || {};
+  const host = server.host || serverIP || '';
 
-  const token = localStorage.getItem('akpanel_client_token');
-
-  const fetchFTPUsers = async () => {
-    setLoading(true);
-    try {
-      const res = await fetch('/api/client/ftp', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      if (data.status) {
-        setFTPUsers(data.data || data.ftp_users || []);
-        if (data.server) {
-          setServerInfo(data.server);
-        }
-      }
-    } catch (err) {
-      showToast('Failed to load FTP accounts', 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchFTPUsers();
-  }, []);
-
-  const handleCreate = async (e) => {
-    e.preventDefault();
-    if (!newFTPUser || !newFTPPass) {
-      showToast('FTP username and password are required', 'error');
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const res = await fetch('/api/client/ftp/create', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          ftp_user: newFTPUser,
-          password: newFTPPass,
-          sub_dir: newSubDir,
-          quota_mb: parseInt(newQuotaMB) || 1024
-        })
-      });
-      const data = await res.json();
-      if (data.status) {
-        showToast(data.message || 'FTP account created!', 'success');
-        setIsCreateOpen(false);
-        setNewFTPUser('');
-        setNewFTPPass('');
-        fetchFTPUsers();
-      } else {
-        showToast(data.message || 'Creation failed', 'error');
-      }
-    } catch (err) {
-      showToast('Network error', 'error');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleDelete = async (ftpUser) => {
-    if (!confirm(`Are you sure you want to delete FTP user '${ftpUser}'?`)) return;
-
-    try {
-      const res = await fetch('/api/client/ftp/delete', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify({ ftp_user: ftpUser })
-      });
-      const data = await res.json();
-      if (data.status) {
-        showToast('FTP user deleted', 'success');
-        fetchFTPUsers();
-      } else {
-        showToast(data.message || 'Delete failed', 'error');
-      }
-    } catch (err) {
-      showToast('Network error', 'error');
-    }
-  };
-
-  const copyToClipboard = (text, field) => {
-    navigator.clipboard.writeText(text);
-    setCopiedField(field);
-    setTimeout(() => setCopiedField(null), 2000);
-  };
-
-  const ftpHost = serverInfo.host || serverIP || '127.0.0.1';
-  const ftpPort = serverInfo.port || 21;
-  const tlsReady = !!serverInfo.tls_enabled;
+  const create = useMutation({
+    mutationFn: () => api.post('/api/client/ftp/create', { ftp_user: form.user.trim(), password: form.password, sub_dir: form.dir.trim(), quota_mb: Number(form.quota) || 0 }),
+    onSuccess: (r) => { toast.success(r.message || 'FTP account created'); setAdding(false); setForm({ user: '', password: '', dir: '', quota: 1024 }); qc.invalidateQueries({ queryKey: ['client'] }); },
+    onError: (e) => toast.error(e.message),
+  });
 
   return (
     <div className="space-y-6">
-      {/* Top Banner & Quick Connect Info */}
-      <div className="bg-zinc-900/60 p-6 rounded-2xl border border-zinc-800/80 backdrop-blur-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-xl font-bold text-white tracking-tight">FTP Accounts & Jailed Access</h2>
-            <Badge variant="outline" className={`text-xs ${tlsReady ? 'bg-emerald-950/40 text-emerald-400 border-emerald-500/30' : 'bg-amber-950/40 text-amber-400 border-amber-500/30'}`}>
-              {tlsReady ? 'FTPS Enabled' : 'Plain FTP (TLS pending)'}
-            </Badge>
-          </div>
-          <p className="text-xs text-zinc-400 mt-1">Manage chrooted FTP accounts for uploading files via FileZilla, Cyberduck, or WinSCP.</p>
-        </div>
+      <PageHeader
+        title="FTP accounts"
+        description="Upload files with FileZilla, WinSCP or any FTP client. Extra accounts can be limited to one folder and a size quota."
+        actions={<Button onClick={() => setAdding(true)}><Plus />New FTP account</Button>}
+      />
 
-        <Button onClick={() => setIsCreateOpen(true)} className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold gap-1.5 shadow-lg shadow-emerald-950">
-          <Plus className="w-4 h-4" /> Add FTP Account
-        </Button>
-      </div>
-
-      {/* Connection Parameter Badges */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-4 bg-zinc-900/40 rounded-xl border border-zinc-800 flex items-center justify-between">
-          <div>
-            <span className="text-[10px] uppercase font-bold text-zinc-500 tracking-wider">FTP Server Host</span>
-            <p className="text-sm font-mono font-bold text-white mt-0.5">{ftpHost}</p>
-          </div>
-          <Button size="sm" variant="ghost" onClick={() => copyToClipboard(ftpHost, 'host')} className="text-zinc-400 hover:text-white">
-            {copiedField === 'host' ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-          </Button>
-        </div>
-
-        <div className="p-4 bg-zinc-900/40 rounded-xl border border-zinc-800 flex items-center justify-between">
-          <div>
-            <span className="text-[10px] uppercase font-bold text-zinc-500 tracking-wider">FTP Port</span>
-            <p className="text-sm font-mono font-bold text-white mt-0.5">{ftpPort}{tlsReady ? ' (FTPS)' : ''}</p>
-          </div>
-          <Button size="sm" variant="ghost" onClick={() => copyToClipboard(String(ftpPort), 'port')} className="text-zinc-400 hover:text-white">
-            {copiedField === 'port' ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-          </Button>
-        </div>
-
-        <div className="p-4 bg-zinc-900/40 rounded-xl border border-zinc-800 flex items-center justify-between">
-          <div>
-            <span className="text-[10px] uppercase font-bold text-zinc-500 tracking-wider">Default User</span>
-            <p className="text-sm font-mono font-bold text-emerald-400 mt-0.5">{username || 'admin'}</p>
-          </div>
-          <Button size="sm" variant="ghost" onClick={() => copyToClipboard(username || 'admin', 'user')} className="text-zinc-400 hover:text-white">
-            {copiedField === 'user' ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-          </Button>
-        </div>
-
-        <div className="p-4 bg-zinc-900/40 rounded-xl border border-zinc-800 flex items-center justify-between">
-          <div>
-            <span className="text-[10px] uppercase font-bold text-zinc-500 tracking-wider">Jail Root</span>
-            <p className="text-sm font-mono font-bold text-cyan-400 mt-0.5">/home/{username || 'user'}</p>
-          </div>
-          <Badge className="bg-cyan-950/40 text-cyan-400 border border-cyan-500/30 text-[10px]">Chrooted</Badge>
-        </div>
-      </div>
-
-      {/* FTP Accounts Table */}
-      <div className="bg-zinc-950/80 rounded-2xl border border-zinc-800 shadow-2xl overflow-hidden backdrop-blur-xl">
-        <div className="p-4 border-b border-zinc-800 flex items-center justify-between bg-zinc-900/40">
-          <div className="flex items-center gap-2">
-            <UserCheck className="w-4 h-4 text-emerald-400" />
-            <h3 className="text-sm font-bold text-white">Configured FTP Users</h3>
-          </div>
-          <Button size="sm" variant="ghost" onClick={fetchFTPUsers} className="text-zinc-400 hover:text-white p-2">
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-emerald-400' : ''}`} />
-          </Button>
-        </div>
-
-        <div className="overflow-x-auto">
-          {loading ? (
-            <div className="flex items-center justify-center py-16 text-zinc-500 gap-2">
-              <RefreshCw className="w-5 h-5 animate-spin text-emerald-500" />
-              <span>Loading accounts...</span>
+      <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
+        <Card>
+          {q.isLoading ? <div className="p-4"><Skeleton className="h-28" /></div> : (
+            <div className="divide-y">
+              {users.map((u) => (
+                <div key={u.username} className="flex items-center gap-3 p-4">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border bg-muted/40"><Server className="h-5 w-5 text-muted-foreground" /></div>
+                  <div className="min-w-0 flex-1">
+                    <p className="flex items-center gap-1.5 font-mono text-sm font-medium">
+                      {u.username}<CopyButton value={u.username} label="Copy username" className="h-6 w-6" />
+                      {u.is_primary && <Badge variant="info" className="font-sans">Main account</Badge>}
+                    </p>
+                    <p className="flex items-center gap-1 truncate text-xs text-muted-foreground"><FolderOpen className="h-3 w-3 shrink-0" /><span className="truncate font-mono">{u.home_dir}</span></p>
+                  </div>
+                  <span className="hidden text-xs text-muted-foreground sm:block">{u.is_primary ? 'Account password' : u.quota_mb ? `${u.quota_mb.toLocaleString()} MB quota` : 'No quota'}</span>
+                  {!u.is_primary && (
+                    <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-destructive" onClick={() => setDeleting(u)} aria-label="Delete"><Trash2 className="h-4 w-4" /></Button>
+                  )}
+                </div>
+              ))}
             </div>
-          ) : ftpUsers.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-16 text-zinc-500 gap-2">
-              <Server className="w-10 h-10 text-zinc-700" />
-              <p className="text-sm">No FTP accounts yet.</p>
-              <Button size="sm" onClick={() => setIsCreateOpen(true)} className="bg-emerald-600 text-xs text-white mt-1">
-                Create First FTP User
-              </Button>
-            </div>
-          ) : (
-            <table className="w-full text-left text-xs">
-              <thead className="bg-zinc-900/60 text-zinc-400 font-semibold border-b border-zinc-800 uppercase tracking-wider text-[10px]">
-                <tr>
-                  <th className="py-3 px-4">FTP Login</th>
-                  <th className="py-3 px-4">Home Path (Jail)</th>
-                  <th className="py-3 px-4">Quota</th>
-                  <th className="py-3 px-4">Created Date</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-800/40">
-                {ftpUsers.map((u, i) => (
-                  <tr key={i} className="hover:bg-zinc-900/40 transition">
-                    <td className="py-3.5 px-4 font-mono font-bold text-emerald-400 flex items-center gap-2">
-                      <Lock className="w-3.5 h-3.5 text-zinc-500" />
-                      {u.username}
-                      {u.is_primary && (
-                        <Badge variant="outline" className="text-[9px] border-emerald-500/30 text-emerald-400">Primary</Badge>
-                      )}
-                    </td>
-                    <td className="py-3.5 px-4 font-mono text-zinc-300">
-                      {u.home_dir || `/home/${username}/public_html`}
-                    </td>
-                    <td className="py-3.5 px-4 text-zinc-400">
-                      {u.quota_mb ? `${u.quota_mb} MB` : 'Unlimited'}
-                    </td>
-                    <td className="py-3.5 px-4 font-mono text-zinc-500 text-[11px]">
-                      {u.created_at}
-                    </td>
-                    <td className="py-3.5 px-4 text-right">
-                      {!u.is_primary && (
-                      <Button 
-                        size="sm" 
-                        variant="ghost" 
-                        onClick={() => handleDelete(u.username)}
-                        className="h-7 w-7 p-0 text-rose-400 hover:bg-rose-950/40"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
           )}
-        </div>
+        </Card>
+
+        <Card className="h-fit">
+          <CardHeader className="pb-1">
+            <CardTitle className="text-base">Connection</CardTitle>
+            <CardDescription>
+              {server.tls_enabled
+                ? <span className="flex items-center gap-1 text-success"><ShieldCheck className="h-3.5 w-3.5" />Encrypted FTP (explicit TLS) available</span>
+                : <span className="flex items-center gap-1 text-warning"><ShieldAlert className="h-3.5 w-3.5" />TLS not available — plain FTP only</span>}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="divide-y">
+            <DetailRow label="Host" value={host} />
+            <DetailRow label="Port" value={String(server.port || 21)} />
+            <DetailRow label="Protocol" value={server.tls_enabled ? 'FTP over TLS (explicit)' : 'FTP'} copy={false} mono={false} />
+            <DetailRow label="Passive ports" value={`${server.passive_min || 30000}–${server.passive_max || 30009}`} copy={false} />
+            <p className="pt-3 text-xs text-muted-foreground">The main account signs in with your panel password ({username}).</p>
+          </CardContent>
+        </Card>
       </div>
 
-      {/* Create Modal */}
-      <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-        <DialogContent className="bg-zinc-900 border-zinc-800 text-zinc-200 max-w-md">
+      <Dialog open={adding} onOpenChange={setAdding}>
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-white">
-              <Server className="w-5 h-5 text-emerald-400" /> Create FTP Account
-            </DialogTitle>
+            <DialogTitle>New FTP account</DialogTitle>
+            <DialogDescription>Good for a developer or a single site: the account sees only its folder.</DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleCreate} className="space-y-4 pt-2">
-            <div>
-              <label className="text-xs text-zinc-400 font-medium">Username Suffix</label>
-              <div className="flex items-center mt-1">
-                <span className="bg-zinc-800 px-3 py-2 text-xs font-mono text-zinc-400 border border-r-0 border-zinc-700 rounded-l-lg">
-                  {username}_
-                </span>
-                <Input 
-                  value={newFTPUser}
-                  onChange={(e) => setNewFTPUser(e.target.value)}
-                  placeholder="ftpuser" 
-                  className="rounded-l-none bg-zinc-950 border-zinc-700"
-                  autoFocus
-                />
+          <form onSubmit={(e) => { e.preventDefault(); create.mutate(); }} className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="ftp-user">Username</Label>
+              <div className="flex items-center rounded-md border focus-within:ring-1 focus-within:ring-ring">
+                <span className="pl-3 font-mono text-sm text-muted-foreground">{username}_</span>
+                <input id="ftp-user" value={form.user} onChange={(e) => setForm({ ...form, user: e.target.value.replace(/[^A-Za-z0-9_.-]/g, '') })} className="h-9 min-w-0 flex-1 bg-transparent pr-3 font-mono text-sm outline-none" placeholder="dev" required autoFocus />
               </div>
             </div>
-
-            <div>
-              <label className="text-xs text-zinc-400 font-medium">FTP Password</label>
-              <Input 
-                type="password"
-                value={newFTPPass}
-                onChange={(e) => setNewFTPPass(e.target.value)}
-                placeholder="••••••••••••" 
-                className="mt-1 bg-zinc-950 border-zinc-700"
-              />
+            <div className="space-y-1.5">
+              <Label htmlFor="ftp-pass">Password</Label>
+              <PasswordInput id="ftp-pass" value={form.password} onChange={(v) => setForm({ ...form, password: v })} required />
             </div>
-
-            <div>
-              <label className="text-xs text-zinc-400 font-medium">Jailed Directory</label>
-              <Input 
-                value={newSubDir}
-                onChange={(e) => setNewSubDir(e.target.value)}
-                placeholder="/public_html" 
-                className="mt-1 bg-zinc-950 border-zinc-700 font-mono text-xs"
-              />
-              <p className="text-[11px] text-zinc-500 mt-1">Relative to your home directory (/home/{username})</p>
+            <div className="space-y-1.5">
+              <Label htmlFor="ftp-dir">Folder</Label>
+              <div className="flex items-center rounded-md border focus-within:ring-1 focus-within:ring-ring">
+                <span className="pl-3 font-mono text-xs text-muted-foreground">/home/{username}/</span>
+                <input id="ftp-dir" value={form.dir} onChange={(e) => setForm({ ...form, dir: e.target.value })} className="h-9 min-w-0 flex-1 bg-transparent pr-3 font-mono text-sm outline-none" placeholder="domains/example.com/public_html" />
+              </div>
+              <p className="text-xs text-muted-foreground">Created if it does not exist. Empty = the whole home folder.</p>
             </div>
-
-            <DialogFooter>
-              <Button type="button" variant="ghost" onClick={() => setIsCreateOpen(false)}>Cancel</Button>
-              <Button type="submit" disabled={submitting} className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">
-                {submitting ? 'Creating…' : 'Create FTP User'}
-              </Button>
+            <div className="space-y-1.5">
+              <Label htmlFor="ftp-quota">Size quota</Label>
+              <div className="flex items-center gap-2">
+                <Input id="ftp-quota" type="number" min={0} value={form.quota} onChange={(e) => setForm({ ...form, quota: e.target.value })} className="w-32" />
+                <span className="text-sm text-muted-foreground">MB (0 = no quota)</span>
+              </div>
+            </div>
+            <DialogFooter className="pt-2">
+              <Button type="button" variant="outline" onClick={() => setAdding(false)}>Cancel</Button>
+              <Button type="submit" disabled={create.isPending || !form.user || form.password.length < 8}>{create.isPending && <Loader2 className="animate-spin" />}Create account</Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={!!deleting}
+        onOpenChange={(v) => !v && setDeleting(null)}
+        title={`Delete ${deleting?.username}?`}
+        description="The account can no longer sign in. Its files stay where they are."
+        actionLabel="Delete account"
+        onConfirm={async () => {
+          try { const r = await api.post('/api/client/ftp/delete', { ftp_user: deleting.username }); toast.success(r.message || 'FTP account deleted'); qc.invalidateQueries({ queryKey: ['client'] }); } catch (e) { toast.error(e.message); }
+          setDeleting(null);
+        }}
+      />
     </div>
   );
 }

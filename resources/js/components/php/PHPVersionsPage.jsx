@@ -23,12 +23,15 @@ import StatusBadge from '@/components/app/StatusBadge';
 import { staggerContainer, staggerItem } from '@/lib/motion';
 import { api } from '@/lib/api';
 import { fpmStatus, usePHPRuntime } from './PHPRuntimeContext';
+import PHPRepoCard, { usePHPRepo } from './PHPRepoCard';
 
 // Every PHP branch the panel knows: what is installed, what this OS can install, and the
 // actions for each (defaults, settings, removal).
 export default function PHPVersionsPage() {
-  const { versionsQuery, all, installed, cli, serverDefault, refresh, startUninstall } = usePHPRuntime();
+  const { versionsQuery, all, installed, cli, serverDefault, toolsVersion, refresh, startUninstall } = usePHPRuntime();
   const [removing, setRemoving] = useState(null);
+  const repo = usePHPRepo().data;
+  const pending = repo?.pending || [];
 
   const running = installed.filter((v) => v.is_fpm_running).length;
   const loading = versionsQuery.isLoading;
@@ -60,6 +63,8 @@ export default function PHPVersionsPage() {
         </Card>
       </motion.div>
 
+      <PHPRepoCard />
+
       {loading ? (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {[0, 1, 2].map((i) => <Skeleton key={i} className="h-44" />)}
@@ -72,6 +77,9 @@ export default function PHPVersionsPage() {
               v={v}
               isDefault={v.version === serverDefault}
               isCLI={v.version === cli.default_version}
+              isTools={v.version === toolsVersion}
+              pending={pending.includes(v.version)}
+              osName={repo?.os?.name}
               onRemove={() => setRemoving(v.version)}
             />
           ))}
@@ -87,9 +95,9 @@ export default function PHPVersionsPage() {
   );
 }
 
-function VersionCard({ v, isDefault, isCLI, onRemove }) {
+function VersionCard({ v, isDefault, isCLI, isTools, onRemove, pending, osName }) {
   const loaded = (v.extensions || []).filter((e) => e.is_installed).length;
-  const notInRepos = !v.is_installed && v.is_available === false;
+  const notInRepos = !v.is_installed && v.is_available === false && !pending;
   return (
     <motion.div variants={staggerItem}>
       <Card className={`flex h-full flex-col p-4 ${notInRepos ? 'opacity-60' : ''} ${isDefault ? 'border-primary/50' : ''}`}>
@@ -99,13 +107,16 @@ function VersionCard({ v, isDefault, isCLI, onRemove }) {
               <span className="font-mono text-xl font-semibold">PHP {v.version}</span>
               {isDefault && <Badge variant="info">Default</Badge>}
               {isCLI && <Badge variant="muted"><Terminal className="h-3 w-3" />CLI</Badge>}
+              {isTools && <Badge variant="muted" title="Roundcube and phpMyAdmin run on this version, independent of the default">Webmail · phpMyAdmin</Badge>}
             </div>
             <p className="mt-1 truncate text-xs text-muted-foreground">
-              {v.is_installed ? (v.cli_version || `php${v.version}`) : notInRepos ? 'No packages for this OS release' : 'Available to install'}
+              {v.is_installed ? (v.cli_version || `php${v.version}`)
+                : pending ? 'Queued by the installer — installs automatically'
+                  : notInRepos ? `Not available for ${osName || 'this OS release'}` : 'Available to install'}
             </p>
           </div>
           {v.is_installed ? <StatusBadge status={fpmStatus(v)} className="shrink-0" /> : (
-            <Badge variant={notInRepos ? 'warning' : 'muted'}>{notInRepos ? 'Not in repos' : 'Not installed'}</Badge>
+            <Badge variant={notInRepos || pending ? 'warning' : 'muted'}>{pending ? 'Pending' : notInRepos ? 'Unavailable' : 'Not installed'}</Badge>
           )}
         </div>
 

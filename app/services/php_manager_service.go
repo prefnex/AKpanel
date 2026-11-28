@@ -70,7 +70,7 @@ type PHPManagerService struct {
 
 func NewPHPManagerService() *PHPManagerService {
 	return &PHPManagerService{
-		supportedVersions: []string{"7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"},
+		supportedVersions: []string{"7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5", "8.6"},
 		tasks:             make(map[string]*LiveInstallTask),
 		allExtensions: []PHPExtensionInfo{
 			{Name: "opcache", Category: "Performance", Description: "Bytecode compilation cache for 3x PHP speed", PackageName: "opcache"},
@@ -337,7 +337,7 @@ func (p *PHPManagerService) InstallVersion(version string) error {
 	}
 	cands := aptCandidates(want)
 	if !cands["php"+version+"-fpm"] {
-		return fmt.Errorf("PHP %s is not available for %s %s", version, st.OSID, st.Codename)
+		return fmt.Errorf("PHP %s is not available for %s %s", version, st.OS.Name, st.OS.Codename)
 	}
 	var pkgs []string
 	for _, pk := range want {
@@ -352,6 +352,8 @@ func (p *PHPManagerService) InstallVersion(version string) error {
 	}
 	_ = exec.Command("systemctl", "enable", "--now", fmt.Sprintf("php%s-fpm", version)).Run()
 	p.EnsureCLIDefault()
+	// A newly installed version may suit Roundcube/phpMyAdmin better than their current one.
+	EnsurePanelToolsPHP(nil)
 	return nil
 }
 
@@ -394,6 +396,10 @@ func (p *PHPManagerService) ToggleExtension(version, extName string, enable bool
 	}
 
 	_ = exec.Command("service", fmt.Sprintf("php%s-fpm", version), "restart").Run()
+	// Removing an extension the tools need moves them to another version.
+	if !enable && version == paths.PanelToolsPHPVersion() {
+		EnsurePanelToolsPHP(nil)
+	}
 	return nil
 }
 
@@ -558,15 +564,37 @@ func (p *PHPManagerService) getDefaultCLIVersion() string {
 	return paths.DefaultPHPVersion()
 }
 
-// WriteUserFPMPool writes the per-account PHP-FPM pool with package worker and RAM caps.
+// WriteUserFPMPool writes the account's PHP-FPM pool on version with package worker and RAM
+// caps, plus a pool on every other version the account's sites still use (per-site PHP),
+// then drops pools no site uses any more. Pools are applied with a graceful reload so the
+// other accounts on the same version keep serving.
 func (p *PHPManagerService) WriteUserFPMPool(username, version, homeDir string, maxChildren, ramMB int) error {
 	username = strings.TrimSpace(username)
 	if username == "" {
 		return fmt.Errorf("username is required")
 	}
-	// One PHP version per account: run on the requested version when installed, else the
-	// server default, and drop the account's pools on every other version.
 	version = paths.DetectInstalledPHPVersion(version)
+	keep := map[string]bool{version: true}
+	for _, v := range AccountPHPVersionsInUse(username) {
+		keep[v] = true
+	}
+	if err := p.writeUserPoolVersion(username, version, homeDir, maxChildren, ramMB); err != nil {
+		return err
+	}
+	for v := range keep {
+		if v != version {
+			_ = p.writeUserPoolVersion(username, v, homeDir, maxChildren, ramMB)
+		}
+	}
+	p.pruneUserPools(username, keep)
+	return nil
+}
+
+// writeUserPoolVersion writes (and reloads) one account pool on one version.
+func (p *PHPManagerService) writeUserPoolVersion(username, version, homeDir string, maxChildren, ramMB int) error {
+	if !paths.PHPFPMInstalled(version) {
+		return fmt.Errorf("PHP %s FPM is not installed", version)
+	}
 	if homeDir == "" {
 		homeDir = filepath.Join("/home", username)
 	}
@@ -576,7 +604,6 @@ func (p *PHPManagerService) WriteUserFPMPool(username, version, homeDir string, 
 	if ramMB <= 0 {
 		ramMB = 256
 	}
-
 	poolFile := fmt.Sprintf("/etc/php/%s/fpm/pool.d/%s.conf", version, username)
 	pool, err := RenderUserFPMPool(username, version, homeDir, maxChildren, ramMB, LoadWebServerDefaults().FPM)
 	if err != nil {
@@ -586,43 +613,76 @@ func (p *PHPManagerService) WriteUserFPMPool(username, version, homeDir string, 
 	if err := writePoolTested(poolFile, version, pool); err != nil {
 		return err
 	}
-	if err := p.RestartFPM(version); err != nil {
-		return fmt.Errorf("php%s-fpm restart failed: %w", version, err)
+	if err := p.ReloadFPM(version); err != nil {
+		return fmt.Errorf("php%s-fpm reload failed: %w", version, err)
 	}
-	p.removeOtherUserPools(username, version)
+	waitForSocket(paths.PHPSocketForUser(version, username), 10*time.Second)
 	return nil
 }
 
-// RemoveUserFPMPools deletes an account's pool from every installed PHP version and restarts
+func waitForSocket(path string, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// ReloadFPM applies pool changes gracefully (workers finish their requests); a stopped
+// service is started instead.
+func (p *PHPManagerService) ReloadFPM(version string) error {
+	if !paths.PHPFPMInstalled(version) {
+		return fmt.Errorf("PHP %s FPM is not installed", version)
+	}
+	unit := fmt.Sprintf("php%s-fpm", version)
+	if exec.Command("systemctl", "is-active", "--quiet", unit).Run() == nil {
+		if exec.Command("systemctl", "reload", unit).Run() == nil {
+			return nil
+		}
+	}
+	return exec.Command("systemctl", "restart", unit).Run()
+}
+
+// RemoveUserFPMPools deletes an account's pool from every installed PHP version and reloads
 // the affected FPM services. A pool whose Linux user no longer exists makes php-fpm refuse to
 // start, which would take every site on that version down.
 func (p *PHPManagerService) RemoveUserFPMPools(username string) {
 	if !IsValidAccountUsername(username) {
 		return
 	}
-	matches, _ := filepath.Glob(fmt.Sprintf("/etc/php/*/fpm/pool.d/%s.conf", username))
-	for _, poolFile := range matches {
-		if err := os.Remove(poolFile); err != nil {
-			continue
-		}
-		version := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(poolFile))))
-		_ = p.RestartFPM(version)
-	}
+	p.pruneUserPools(username, map[string]bool{})
 }
 
-// removeOtherUserPools deletes the account's pools on every version except keep.
-func (p *PHPManagerService) removeOtherUserPools(username, keep string) {
+// PruneUserFPMPools drops the account's pools on versions none of its sites use. Call it
+// only after the vhosts were switched, so no site is left pointing at a removed socket.
+func (p *PHPManagerService) PruneUserFPMPools(username string) {
+	if !IsValidAccountUsername(username) {
+		return
+	}
+	keep := map[string]bool{}
+	for _, v := range AccountPHPVersionsInUse(username) {
+		keep[v] = true
+	}
+	if len(keep) == 0 {
+		return
+	}
+	p.pruneUserPools(username, keep)
+}
+
+func (p *PHPManagerService) pruneUserPools(username string, keep map[string]bool) {
 	if !IsValidAccountUsername(username) {
 		return
 	}
 	matches, _ := filepath.Glob(fmt.Sprintf("/etc/php/*/fpm/pool.d/%s.conf", username))
 	for _, poolFile := range matches {
 		version := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(poolFile))))
-		if version == keep {
+		if keep[version] {
 			continue
 		}
-		if os.Remove(poolFile) == nil {
-			_ = p.RestartFPM(version)
+		if os.Remove(poolFile) == nil && paths.PHPFPMInstalled(version) {
+			_ = p.ReloadFPM(version)
 		}
 	}
 }

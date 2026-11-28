@@ -46,6 +46,8 @@ func (r *PHPController) Index(ctx http.Context) http.Response {
 		"data":    r.phpService.GetAllVersionsDetails(),
 		"cli":     r.phpService.GetCLIOverview(),
 		"default": paths.DefaultPHPVersion(),
+		// The version Roundcube and phpMyAdmin run on (pinned, independent of the default).
+		"tools": paths.PanelToolsPHPVersion(),
 	})
 }
 
@@ -162,6 +164,17 @@ func (r *PHPController) StartLiveInstall(ctx http.Context) http.Response {
 	if err != nil {
 		return phpFail(ctx, 422, err)
 	}
+	return phpOK(ctx, http.Json{"task_id": taskID, "title": title})
+}
+
+// RepoStatus reports where PHP packages come from and what can be installed.
+func (r *PHPController) RepoStatus(ctx http.Context) http.Response {
+	return phpOK(ctx, http.Json{"data": r.phpService.GetPHPRepoStatus()})
+}
+
+// RepoCheck re-checks / repairs the PHP repository as a live task.
+func (r *PHPController) RepoCheck(ctx http.Context) http.Response {
+	taskID, title := r.phpService.StartRepoCheck()
 	return phpOK(ctx, http.Json{"task_id": taskID, "title": title})
 }
 

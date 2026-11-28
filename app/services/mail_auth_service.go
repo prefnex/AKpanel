@@ -76,38 +76,14 @@ service auth-worker {
 `
 	}
 
-	conf := fmt.Sprintf(`auth_master_user_separator = *
-
-passdb {
-  driver = passwd-file
-  args = scheme=SHA512-CRYPT username_format=%%u /etc/dovecot/akpanel-master-users
-  master = yes
-}
-
-# One-time webmail SSO credentials (pruned on every issue, entries expire in minutes).
-passdb {
-  driver = passwd-file
-  args = scheme=SHA512-CRYPT username_format=%%u %s
-}
-
-passdb {
-  driver = passwd-file
-  args = scheme=SHA512-CRYPT username_format=%%u /etc/dovecot/akpanel-passwd
-}
-userdb {
-  driver = static
-  args = uid=%s gid=%s home=/var/vmail/%%d/%%n
-}
-
-# Postfix delivers Maildir into /var/vmail/<domain>/<user>/Maildir. Without this the
-# Debian default (mbox in /var/mail/%%u) applies and IMAP shows an empty INBOX.
-mail_location = maildir:~/Maildir
-mail_privileged_group = vmail
-%s`, dovecotSSOPasswdFile, uid, gid, authWorker)
+	conf := dovecotAuthConf(dovecot24(), uid, gid, authWorker)
 	m.ensureMasterUserLocked()
 	secureDovecotFile("/etc/dovecot/akpanel-master-users")
 	m.pruneSSOPasswordsLocked()
 	authChanged := writeIfChanged(m.confFile, conf, 0644)
+	if disableDovecotSystemAuth() {
+		authChanged = true
+	}
 	listenChanged := m.writeDovecotListenersLocked()
 	m.ensurePostfixMailStackLocked(uid, gid)
 
@@ -225,6 +201,9 @@ func mailTLSPair() (cert, key string) {
 
 func (m *MailAuthService) writeDovecotListenersLocked() bool {
 	cert, key := mailTLSPair()
+	if dovecot24() {
+		return writeIfChanged("/etc/dovecot/conf.d/99-akpanel-listeners.conf", dovecot24Listeners(cert, key, mailTLSDomainPairs()), 0644)
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, `# AKpanel TLS + Postfix SASL (do not redeclare IMAP ports — Debian already binds 143/993)
 protocols = imap pop3 lmtp
@@ -652,4 +631,206 @@ func (m *MailAuthService) EnsurePostfixVirtualConfig() error {
 	ensurePostfixVirtualAliasMapFile()
 	runTimeout(8*time.Second, "systemctl", "reload", "postfix")
 	return nil
+}
+
+// ── Dovecot 2.3 / 2.4 dialects ─────────────────────────────────────────────────
+//
+// Dovecot 2.4 (Ubuntu 26.04, Debian 13) rejects 2.3 syntax: unnamed passdb/userdb blocks,
+// "args =", mail_location, ssl_cert, disable_plaintext_auth. A server with the wrong dialect
+// keeps running on Debian's defaults (PAM + mbox), so no mailbox can log in.
+
+var (
+	dovecotVerOnce sync.Once
+	dovecotIs24    bool
+)
+
+// dovecot24 reports whether the installed Dovecot speaks the 2.4 configuration dialect.
+func dovecot24() bool {
+	dovecotVerOnce.Do(func() {
+		out, err := exec.Command("dovecot", "--version").Output()
+		if err != nil {
+			return
+		}
+		dovecotIs24 = dovecotVersionAtLeast24(string(out))
+	})
+	return dovecotIs24
+}
+
+func dovecotVersionAtLeast24(v string) bool {
+	f := strings.Fields(strings.TrimSpace(v))
+	if len(f) == 0 {
+		return false
+	}
+	parts := strings.SplitN(f[0], ".", 3)
+	if len(parts) < 2 {
+		return false
+	}
+	major, _ := strconv.Atoi(parts[0])
+	minor, _ := strconv.Atoi(parts[1])
+	return major > 2 || (major == 2 && minor >= 4)
+}
+
+func dovecotAuthConf(v24 bool, uid, gid, authWorker string) string {
+	if !v24 {
+		return fmt.Sprintf(`auth_master_user_separator = *
+
+passdb {
+  driver = passwd-file
+  args = scheme=SHA512-CRYPT username_format=%%u /etc/dovecot/akpanel-master-users
+  master = yes
+}
+
+# One-time webmail SSO credentials (pruned on every issue, entries expire in minutes).
+passdb {
+  driver = passwd-file
+  args = scheme=SHA512-CRYPT username_format=%%u %s
+}
+
+passdb {
+  driver = passwd-file
+  args = scheme=SHA512-CRYPT username_format=%%u /etc/dovecot/akpanel-passwd
+}
+userdb {
+  driver = static
+  args = uid=%s gid=%s home=/var/vmail/%%d/%%n
+}
+
+# Postfix delivers Maildir into /var/vmail/<domain>/<user>/Maildir. Without this the
+# Debian default (mbox in /var/mail/%%u) applies and IMAP shows an empty INBOX.
+mail_location = maildir:~/Maildir
+mail_privileged_group = vmail
+%s`, dovecotSSOPasswdFile, uid, gid, authWorker)
+	}
+	return fmt.Sprintf(`# AKpanel virtual mailboxes (Dovecot 2.4 syntax).
+auth_master_user_separator = *
+
+passdb akpanel-master {
+  driver = passwd-file
+  passwd_file_path = /etc/dovecot/akpanel-master-users
+  default_password_scheme = SHA512-CRYPT
+  master = yes
+}
+
+# One-time webmail SSO credentials (pruned on every issue, entries expire in minutes).
+passdb akpanel-sso {
+  driver = passwd-file
+  passwd_file_path = %s
+  default_password_scheme = SHA512-CRYPT
+}
+
+passdb akpanel {
+  driver = passwd-file
+  passwd_file_path = /etc/dovecot/akpanel-passwd
+  default_password_scheme = SHA512-CRYPT
+}
+
+userdb akpanel {
+  driver = static
+  fields {
+    uid = %s
+    gid = %s
+    home = /var/vmail/%%{user | domain}/%%{user | username}
+  }
+}
+
+# Postfix delivers Maildir into /var/vmail/<domain>/<user>/Maildir. Debian's 2.4 default is
+# mbox with the INBOX in /var/mail, which would show an empty INBOX.
+mail_driver = maildir
+mail_home = /var/vmail/%%{user | domain}/%%{user | username}
+mail_path = ~/Maildir
+mail_inbox_path =
+mail_privileged_group = vmail
+%s`, dovecotSSOPasswdFile, uid, gid, authWorker)
+}
+
+func dovecot24Listeners(cert, key string, pairs []mailCertPair) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, `# AKpanel TLS + Postfix SASL (Dovecot 2.4 syntax; Debian already binds 143/993)
+protocols = imap pop3 lmtp
+ssl = yes
+ssl_server_cert_file = %s
+ssl_server_key_file = %s
+# Cleartext credentials are only tolerated from the loopback (Roundcube talks to
+# 127.0.0.1:143); remote clients must negotiate STARTTLS or use the SSL ports.
+auth_allow_cleartext = no
+auth_mechanisms = plain login
+
+remote 127.0.0.1 {
+  auth_allow_cleartext = yes
+}
+remote ::1 {
+  auth_allow_cleartext = yes
+}
+
+service auth {
+  unix_listener /var/spool/postfix/private/auth {
+    mode = 0660
+    user = postfix
+    group = postfix
+  }
+}
+
+# Delivery goes through Dovecot LMTP so Sieve scripts (autoresponders, filters) run.
+service lmtp {
+  unix_listener /var/spool/postfix/private/dovecot-lmtp {
+    mode = 0600
+    user = postfix
+    group = postfix
+  }
+}
+
+protocol lmtp {
+  # Debian's 2.4 default strips the domain on LMTP; mailboxes are full addresses here.
+  auth_username_format = %%{user | lower}
+  mail_plugins {
+    sieve = yes
+  }
+}
+protocol lda {
+  mail_plugins {
+    sieve = yes
+  }
+}
+
+sieve_script personal {
+  driver = file
+  path = /var/vmail/%%{user | domain}/%%{user | username}/sieve
+  active_path = /var/vmail/%%{user | domain}/%%{user | username}/.dovecot.sieve
+}
+`, cert, key)
+	for _, p := range pairs {
+		for _, host := range []string{p.domain, "mail." + p.domain} {
+			fmt.Fprintf(&b, `
+local_name %s {
+  ssl_server_cert_file = %s
+  ssl_server_key_file = %s
+}
+`, host, p.cert, p.key)
+		}
+	}
+	return b.String()
+}
+
+// disableDovecotSystemAuth stops Debian's PAM/system-user passdb from answering mail logins:
+// mailboxes are virtual, and PAM only adds a slow failing lookup (and system users must
+// never read mail over IMAP). Returns true when the file changed.
+func disableDovecotSystemAuth() bool {
+	const p = "/etc/dovecot/conf.d/10-auth.conf"
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return false
+	}
+	var out []string
+	changed := false
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.TrimSpace(line) == "!include auth-system.conf.ext" {
+			line = "#!include auth-system.conf.ext  # disabled by AKpanel: virtual mailboxes only"
+			changed = true
+		}
+		out = append(out, line)
+	}
+	if !changed {
+		return false
+	}
+	return os.WriteFile(p, []byte(strings.Join(out, "\n")), 0644) == nil
 }

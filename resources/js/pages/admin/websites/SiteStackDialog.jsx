@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Info, Loader2 } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -24,6 +24,13 @@ export default function SiteStackDialog({ site, onOpenChange }) {
   const [siteType, setSiteType] = useState('php');
   const [proxyHost, setProxyHost] = useState('');
   const [proxyPort, setProxyPort] = useState(3000);
+  const [phpVer, setPhpVer] = useState('');
+
+  const versions = useQuery({ queryKey: ['php', 'versions'], queryFn: () => api.get('/api/php/versions'), enabled: !!site });
+  const installedPHP = (versions.data?.data || []).filter((v) => v.is_installed).map((v) => v.version);
+  const isAccountSite = !!site?.owner_username && site.owner_username !== 'root';
+  // Account sites: "" follows the account version. Root sites always name a version.
+  const storedPHP = isAccountSite ? (site?.php_override || '') : (site?.php_version || '');
 
   useEffect(() => {
     if (!site) return;
@@ -33,10 +40,17 @@ export default function SiteStackDialog({ site, onOpenChange }) {
     setSiteType(site.site_type || 'php');
     setProxyHost(site.proxy_host || '');
     setProxyPort(site.proxy_port || 3000);
+    setPhpVer(isAccountSite ? (site.php_override || '') : (site.php_version || ''));
   }, [site]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = useMutation({
-    mutationFn: () => api.post('/api/websites/stack', {
+    mutationFn: async () => {
+      // PHP version first: the server readies the new pool, switches the vhost and keeps
+      // the old version if that fails, so a failure stops here with nothing half-applied.
+      if (siteType === 'php' && phpVer !== storedPHP) {
+        await api.post('/api/websites/php', { domain: site.domain, version: phpVer });
+      }
+      return api.post('/api/websites/stack', {
       domain: site.domain,
       backend: backend === 'default' ? '' : backend,
       php_handler: handler,
@@ -44,7 +58,8 @@ export default function SiteStackDialog({ site, onOpenChange }) {
       site_type: siteType,
       proxy_host: siteType === 'proxy' ? proxyHost.trim() : '',
       proxy_port: siteType === 'proxy' ? Number(proxyPort) || 0 : 0,
-    }),
+      });
+    },
     onSuccess: (res) => {
       toast.success(res?.message || 'Web stack updated');
       qc.invalidateQueries({ queryKey: ['websites'] });
@@ -112,6 +127,20 @@ export default function SiteStackDialog({ site, onOpenChange }) {
             <p className="text-sm text-muted-foreground">
               {siteType === 'proxy' ? 'Proxy' : 'Static'} sites are served by the front web server directly.
             </p>
+          )}
+
+          {isPHP && installedPHP.length > 0 && (
+            <div className="space-y-2">
+              <Label htmlFor="stack-php">PHP version</Label>
+              <Select value={phpVer || '__follow__'} onValueChange={(v) => setPhpVer(v === '__follow__' ? '' : v)}>
+                <SelectTrigger id="stack-php" className="font-mono"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {isAccountSite && <SelectItem value="__follow__">Account version ({site?.owner_username})</SelectItem>}
+                  {installedPHP.map((v) => <SelectItem key={v} value={v} className="font-mono">PHP {v}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">Running now: PHP {site?.php_version || '—'}. Other sites keep their version.</p>
+            </div>
           )}
 
           {showHandler && (

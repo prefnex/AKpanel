@@ -54,6 +54,7 @@ const ServerSettingsManager = lazy(() => import('./components/ServerSettingsMana
 const SSLManager = lazy(() => import('./components/SSLManager'));
 const FirewallManager = lazy(() => import('./components/FirewallManager'));
 const NotFoundPage = lazy(() => import('./components/NotFoundPage'));
+const BackupsPage = lazy(() => import('./pages/admin/backups/BackupsPage'));
 
 function PageFallback() {
   return (
@@ -244,6 +245,7 @@ export default function App() {
 
           <Route path="/users" element={legacy(<UsersManager showToast={showToast} />)} />
           <Route path="/packages" element={legacy(<PackagesManager showToast={showToast} />)} />
+          <Route path="/backups" element={<BackupsPage />} />
 
           <Route path="/webservers" element={<Navigate to="/webservers/select" replace />} />
           <Route path="/webservers/select" element={<WebServerModesPage />} />

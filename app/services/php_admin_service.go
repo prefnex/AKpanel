@@ -598,7 +598,10 @@ func (p *PHPManagerService) FPMServiceAction(version, action string) error {
 		return fmt.Errorf("invalid action %q", action)
 	}
 	if action == "stop" && version == paths.DefaultPHPVersion() {
-		return fmt.Errorf("PHP %s is the server default; stopping it takes the default sites, webmail and phpMyAdmin down", version)
+		return fmt.Errorf("PHP %s is the server default; stopping it takes the default sites down", version)
+	}
+	if action == "stop" && version == paths.PanelToolsPHPVersion() {
+		return fmt.Errorf("PHP %s runs Roundcube and phpMyAdmin; stopping it takes webmail and phpMyAdmin down", version)
 	}
 	unit := fmt.Sprintf("php%s-fpm", version)
 	if action == "start" {
@@ -675,7 +678,8 @@ type PHPVersionUsage struct {
 func (p *PHPManagerService) VersionUsage(version string) PHPVersionUsage {
 	var u PHPVersionUsage
 	var rows []models.Website
-	if err := panelOrm().Query().Where("status != ?", "deleted").Where("php_version = ?", version).Find(&rows); err == nil {
+	if err := panelOrm().Query().Where("status != ?", "deleted").
+		Where("(php_version = ? OR php_override = ?)", version, version).Find(&rows); err == nil {
 		for _, r := range rows {
 			u.Websites = append(u.Websites, r.Domain)
 		}
@@ -704,6 +708,10 @@ func (p *PHPManagerService) StartUninstall(version string) (string, error) {
 	}
 	if u := p.VersionUsage(version); len(u.Websites)+len(u.Accounts) > 0 {
 		return "", fmt.Errorf("PHP %s is still used by %d website(s) and %d account(s); move them first", version, len(u.Websites), len(u.Accounts))
+	}
+	// Roundcube and phpMyAdmin move to another version before this one goes away.
+	if err := movePanelToolsOff(version, nil); err != nil {
+		return "", err
 	}
 	taskID := p.newTask(fmt.Sprintf("Remove PHP %s", version))
 	go func() {

@@ -153,7 +153,8 @@ func (a *ACMEService) IssueSSL(domain, webroot, email string) (*SSLStatus, error
 		// The domain's service subdomains (webmail. mail. cpanel. ftp.) ride on its
 		// certificate. One that does not point here fails the whole order, so the retry
 		// drops them and secures the domain alone.
-		serviceHosts := SiteServiceHosts(domain)
+		logf := func(m string) { a.logACME("note "+domain, m) }
+		serviceHosts := acmeReadyHosts(SiteServiceHosts(domain), logf)
 		for attempt := 1; attempt <= 2 && !issueSuccess; attempt++ {
 			if attempt > 1 {
 				time.Sleep(time.Duration(attempt*8) * time.Second)
@@ -213,6 +214,8 @@ func (a *ACMEService) IssueSSL(domain, webroot, email string) (*SSLStatus, error
 	}
 
 	if issueSuccess {
+		// Names that fell out of the combined order (attempt 2) get their own certificate.
+		a.issueUncoveredServiceHosts(domain, webroot, func(m string) { a.logACME("note "+domain, m) })
 		_ = exec.Command("service", "nginx", "reload").Run()
 		return &SSLStatus{
 			Domain:       domain,
@@ -531,14 +534,21 @@ func (a *ACMEService) IssueWildcard(domain, webroot string) (*SSLStatus, error) 
 		if err != nil {
 			// HTTP-01 on the shared challenge root (every vhost aliases this).
 			_ = os.MkdirAll("/var/www/html/.well-known/acme-challenge", 0777)
-			httpArgs := []string{"--issue", "-d", domain, "-d", "www." + domain}
-			for _, h := range SiteServiceHosts(domain) {
+			logf := func(m string) { a.logACME("note "+domain, m) }
+			base := []string{"--issue", "-d", domain, "-d", "www." + domain}
+			tail := []string{"-w", "/var/www/html", "--server", "letsencrypt", "--force"}
+			httpArgs := append([]string{}, base...)
+			for _, h := range acmeReadyHosts(SiteServiceHosts(domain), logf) {
 				httpArgs = append(httpArgs, "-d", h)
 			}
-			httpArgs = append(httpArgs, "-w", "/var/www/html", "--server", "letsencrypt", "--force")
-			cmdHTTP := exec.Command(a.acmeBin, httpArgs...)
-			out2, err2 := cmdHTTP.CombinedOutput()
+			out2, err2 := exec.Command(a.acmeBin, append(httpArgs, tail...)...).CombinedOutput()
 			acmeOutput += "\n[HTTP-01 fallback]\n" + string(out2)
+			if err2 != nil && len(httpArgs) > len(base) {
+				// One service name failing must not cost the domain its certificate.
+				out3, err3 := exec.Command(a.acmeBin, append(append([]string{}, base...), tail...)...).CombinedOutput()
+				acmeOutput += "\n[HTTP-01 domain only]\n" + string(out3)
+				err2 = err3
+			}
 			if err2 == nil {
 				err = nil
 			}
@@ -564,6 +574,7 @@ func (a *ACMEService) IssueWildcard(domain, webroot string) (*SSLStatus, error) 
 	}
 
 	if issueSuccess {
+		a.issueUncoveredServiceHosts(domain, "/var/www/html", func(m string) { a.logACME("note "+domain, m) })
 		_ = GetMailAuthService().EnsureDovecotConfig()
 		return &SSLStatus{
 			Domain: domain, Issuer: "Let's Encrypt (wildcard)", Status: "Active",

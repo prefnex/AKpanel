@@ -168,6 +168,22 @@ func (r *WebsitesController) UpdateStack(ctx http.Context) http.Response {
 	return ctx.Response().Success().Json(http.Json{"status": "success", "message": msg, "data": res})
 }
 
+// UpdatePHP gives one site its own PHP version ("" = follow the account / server default).
+// The pool is ready before the vhost switches, and a failed switch keeps the old version.
+func (r *WebsitesController) UpdatePHP(ctx http.Context) http.Response {
+	domainName := strings.ToLower(strings.TrimSpace(ctx.Request().Input("domain")))
+	if domainName == "" {
+		return ctx.Response().Status(422).Json(http.Json{"status": "error", "message": "domain is required"})
+	}
+	v, err := services.SetSitePHPVersion(domainName, strings.TrimSpace(ctx.Request().Input("version")))
+	if err != nil {
+		return ctx.Response().Status(422).Json(http.Json{"status": "error", "message": err.Error(), "php_version": v})
+	}
+	return ctx.Response().Success().Json(http.Json{
+		"status": "success", "message": fmt.Sprintf("%s now runs PHP %s", domainName, v), "php_version": v,
+	})
+}
+
 // Services returns one domain's service subdomains (webmail. mail. cpanel. ftp.).
 func (r *WebsitesController) Services(ctx http.Context) http.Response {
 	domainName := strings.ToLower(strings.TrimSpace(ctx.Request().Query("domain")))

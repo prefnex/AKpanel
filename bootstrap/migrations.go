@@ -18,6 +18,6 @@ func Migrations() []schema.Migration {
 		&migrations.M20261125000002AddServicesToWebsitesTable{},
 		&migrations.M20261125000003AddVhostTemplatesToWebsitesTable{},
 		&migrations.M20261125000004AddProxyHostToWebsitesTable{},
-		&migrations.M20261125000004AddProxyHostToWebsitesTable{},
+		&migrations.M20261128000001AddPHPOverrideToWebsitesTable{},
 	}
 }

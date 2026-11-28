@@ -2,6 +2,83 @@
 
 All notable changes to AKpanel are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- **PHP now comes from packages.sury.org on Ubuntu and Debian.** The Launchpad PPA
+  (`ppa:ondrej/php`) is frozen and never got Ubuntu 26.04 builds, which is why 26.04 servers
+  ended up with the distro PHP only. PHP 7.4 – 8.6 are now installable on Ubuntu 22.04 / 24.04 /
+  26.04 LTS and Debian 12 / 13. Existing servers are moved off the old PPA automatically.
+- The installer checks what the repository really publishes for the server's release and
+  architecture **before** asking, lists those versions, and lets you pick the primary one.
+  Non-interactive installs take `AKPANEL_PHP="8.3 8.2"`.
+- Releases the repository does not cover (Ubuntu interim, Debian testing) install the distro
+  PHP with a clear warning. Non-Ubuntu/Debian systems are refused up front.
+
+### Added
+- **Package source** card on PHP → Versions: OS and codename, the source, the versions
+  published for this release, the last check, and a **Re-check repository** button with a live log.
+- The panel re-checks the repository daily and installs versions the installer could not get
+  yet (see below), switching the default to your chosen primary if nobody changed it.
+- PHP 8.6.
+- Installer tests: `tests/installer/php_repo_unit.sh` (fast) and
+  `tests/installer/php_repo_test.sh` (real installs in clean Ubuntu/Debian containers).
+- **Per-site PHP version.** Each website can run its own PHP version (client portal: the
+  selector on each site card; admin: the site's web stack dialog). The new PHP pool is ready
+  before the site switches, the old one is removed only after, and a failed switch keeps the
+  old version. Changing an account's version follows the same order and rolls back on failure.
+- Roundcube and phpMyAdmin run on their own pinned PHP version (shown on PHP → Versions),
+  independent of the server default, and move to another version before theirs is removed.
+- The client file manager opens in its own browser tab; a site's **File Manager** button opens
+  that site's folder.
+- `tests/installer/ftp_test.sh`: real FTP logins against the panel's configuration in clean
+  Ubuntu 24.04 / 26.04 and Debian 13 containers.
+- **Backup system.** Root manages storage (this server, any S3-compatible service, SFTP) and
+  scheduled jobs (every few hours / daily / weekly / monthly) for chosen or all accounts, plus a
+  panel & server configuration job. Each backup is one `.tar.zst` archive per account holding the
+  files, consistent SQL dumps, mailboxes and settings (sites, DNS, SSL, cron, FTP users), built
+  with multi-threaded zstd and low CPU/IO priority and uploaded to every destination in parallel.
+  Pick folders, exclude patterns, databases and contents per job; retention keeps the last N per
+  account and destination. Restore files (everything or one path), databases and mail from any
+  copy, or download the archive. Secrets stay in `/etc/akpanel/secrets`; SFTP host keys are pinned.
+- Hosting packages decide what accounts may do with backups: see/download/restore, create their
+  own scheduled jobs (on storage root opens to accounts), hourly schedules, max jobs and copies.
+  Packages saved before this release keep backups enabled.
+- Client portal redesigned on the panel's design system: dashboard, domains, DNS, databases,
+  email, FTP, cron, PHP settings and backups.
+- `tests/vps/`: fresh-VPS end-to-end checks for services and backups.
+
+### Fixed
+- packages.sury.org's CDN can serve a stale `InRelease` for up to an hour after each publish
+  ("File has unexpected size … Mirror sync in progress?"). Updates are retried without
+  dropping the repository; if it is still syncing the server gets the distro PHP first and the
+  panel installs the chosen versions once the mirror settles.
+- Old PHP repository entries (wrong suite, stale key) no longer break `apt-get update`.
+- **Webmail returned HTTP 500 on PHP 8.5**: Roundcube 1.6.11 declares `array_first()`, which
+  PHP 8.5 made a built-in. The panel applies the upstream guard (re-applied after package
+  updates) and keeps Roundcube on PHP 8.4 or older when one is installed.
+- Webmail single sign-on never loaded its plugin on Debian/Ubuntu (Roundcube reads plugins
+  from `/var/lib/roundcube/plugins`), so SSO fell back to the login form.
+- **FTP did not start at all**: the panel wrote a `CertFile` option that Debian's
+  `pure-ftpd-wrapper` rejects. FTP sub-account folders were created root-owned, so uploads
+  failed with 553; sub-account quotas were stored but not applied.
+- phpMyAdmin "Access denied for user 'pma'@'127.0.0.1'": the control user existed only for
+  `localhost`. phpMyAdmin also showed `127.0.0.1:8085` instead of the panel address.
+- **`cpanel.` / `webmail.` subdomains showed "Not secure"**: one service subdomain without DNS
+  made the certificate order fall back to the bare domain, and the subdomains were then served
+  a certificate that did not list them. Names whose public DNS does not point here are left
+  out, uncovered names get their own certificate, and a parent certificate is used only when
+  it covers the name. Service vhosts are re-rendered after issuance.
+- Security: saving PHP limits in the client portal wrote `.user.ini` as root and then ran
+  `chown` on it, so a symlink planted by the account could overwrite and take over any file.
+  It is now written as the account (refusing symlinks) and keeps the user's own lines.
+- PHP pool changes reload PHP-FPM gracefully instead of restarting it, so other accounts on
+  the same version are not interrupted.
+- **Mail login failed on Ubuntu 26.04 / Debian 13**: Dovecot 2.4 rejected the panel's 2.3-style
+  configuration and fell back to PAM, so no mailbox (webmail, IMAP, POP3) could sign in and LMTP
+  bounced incoming mail. The panel now writes the 2.4 dialect when Dovecot 2.4 is installed and
+  repairs existing servers on startup.
+
 ## [v0.2.1] - 2026-11-27
 
 Fixes PHP installation on new Ubuntu releases and rebuilds the PHP pages. Install on a clean VPS.

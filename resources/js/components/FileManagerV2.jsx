@@ -137,7 +137,14 @@ export default function FileManagerV2({ showToast, standalone = false, apiBase =
   const dashLink = dashboardHref || (jailed ? '/' : '/filemanager');
   const jailUser = jailed ? homePath.split('/').filter(Boolean).pop() : '';
 
-  const [currentPath, setCurrentPath] = useState(homePath);
+  // ?path= opens a given folder (e.g. a site's document root from the Websites page).
+  // The server still enforces the jail; this only avoids starting outside it.
+  const [currentPath, setCurrentPath] = useState(() => {
+    const want = new URLSearchParams(window.location.search).get('path');
+    if (!want || !want.startsWith('/') || want.includes('..')) return homePath;
+    if (jailed && want !== homePath && !want.startsWith(`${homePath}/`)) return homePath;
+    return want.replace(/\/+$/, '') || homePath;
+  });
   const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(false);
   const [selectedItems, setSelectedItems] = useState([]);

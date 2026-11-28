@@ -2,7 +2,6 @@ package services
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
@@ -10,9 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"goravel/app/paths"
@@ -51,9 +52,11 @@ type ClientWebsite struct {
 	Domain       string `json:"domain"`
 	DocumentRoot string `json:"document_root"`
 	PHPVersion   string `json:"php_version"`
-	SSLEnabled   bool   `json:"ssl_enabled"`
-	ForceHTTPS   bool   `json:"force_https"`
-	CreatedAt    string `json:"created_at"`
+	// PHPOverride is the site's own pick; "" means it follows the account version.
+	PHPOverride string `json:"php_override"`
+	SSLEnabled  bool   `json:"ssl_enabled"`
+	ForceHTTPS  bool   `json:"force_https"`
+	CreatedAt   string `json:"created_at"`
 }
 
 type ClientDatabaseItem struct {
@@ -405,7 +408,29 @@ func (c *ClientService) GetWebsites(username string) ([]ClientWebsite, error) {
 		}
 	}
 
+	// Per-site PHP: a site may run on its own version instead of the account's.
+	accountVer := ""
+	if user != nil {
+		accountVer = user.PHPVersion
+	}
+	for i := range mySites {
+		if row := lookupWebsiteRow(mySites[i].Domain); row != nil {
+			mySites[i].PHPVersion = effectiveSitePHP(row, accountVer)
+			mySites[i].PHPOverride = strings.TrimSpace(row.PHPOverride)
+		}
+	}
 	return mySites, nil
+}
+
+// SetWebsitePHPVersion switches one of the account's sites to version ("" = follow the
+// account version again).
+func (c *ClientService) SetWebsitePHPVersion(username, domainName, version string) (string, error) {
+	domainName = strings.ToLower(strings.TrimSpace(domainName))
+	row := lookupWebsiteRow(domainName)
+	if row == nil || row.OwnerUsername != username {
+		return "", fmt.Errorf("website %s does not belong to this account", domainName)
+	}
+	return SetSitePHPVersion(domainName, version)
 }
 
 // CreateWebsite provisions a website under /home/<username>/public_html or domain dir
@@ -737,301 +762,6 @@ func (c *ClientService) DeleteDatabase(username, dbName string) error {
 // JAILED FILE MANAGER V2 SYSTEM
 // =========================================================================
 
-// GetClientFiles returns jailed directory listing with metadata
-func (c *ClientService) GetClientFiles(username, subpath string) ([]map[string]any, error) {
-	targetPath, err := c.resolveJailPath(username, subpath)
-	if err != nil {
-		return nil, err
-	}
-
-	entries, err := os.ReadDir(targetPath)
-	if err != nil {
-		return nil, err
-	}
-
-	var results []map[string]any
-	for _, e := range entries {
-		info, _ := e.Info()
-		size := int64(0)
-		perms := "0644"
-		if info != nil {
-			size = info.Size()
-			perms = fmt.Sprintf("%04o", info.Mode().Perm())
-		}
-		modTime := time.Now().Format("2006-01-02 15:04:05")
-		if info != nil {
-			modTime = info.ModTime().Format("2006-01-02 15:04:05")
-		}
-
-		relPath := strings.TrimPrefix(filepath.Join(subpath, e.Name()), "/")
-
-		results = append(results, map[string]any{
-			"name":        e.Name(),
-			"is_dir":      e.IsDir(),
-			"size":        size,
-			"permissions": perms,
-			"mod_time":    modTime,
-			"path":        relPath,
-			"extension":   strings.ToLower(filepath.Ext(e.Name())),
-		})
-	}
-
-	return results, nil
-}
-
-// ReadClientFile reads file content strictly within jail
-func (c *ClientService) ReadClientFile(username, filePath string) (string, error) {
-	target, err := c.resolveJailPath(username, filePath)
-	if err != nil {
-		return "", err
-	}
-
-	bytes, err := os.ReadFile(target)
-	if err != nil {
-		return "", err
-	}
-	return string(bytes), nil
-}
-
-// SaveClientFile writes file content strictly within jail
-func (c *ClientService) SaveClientFile(username, filePath, content string) error {
-	target, err := c.resolveJailPath(username, filePath)
-	if err != nil {
-		return err
-	}
-
-	_ = os.MkdirAll(filepath.Dir(target), 0755)
-	info, statErr := os.Stat(target)
-	mode := os.FileMode(0644)
-	if statErr == nil {
-		mode = info.Mode().Perm()
-	}
-	if err := os.WriteFile(target, []byte(content), mode); err != nil {
-		return err
-	}
-	_ = exec.Command("chown", fmt.Sprintf("%s:%s", username, username), target).Run()
-	if statErr == nil {
-		_ = os.Chmod(target, mode)
-	}
-	return nil
-}
-
-// CreateClientFile creates a new empty file in jail
-func (c *ClientService) CreateClientFile(username, dirPath, fileName string) error {
-	target, err := c.resolveJailPath(username, filepath.Join(dirPath, fileName))
-	if err != nil {
-		return err
-	}
-
-	_ = os.MkdirAll(filepath.Dir(target), 0755)
-	if err := os.WriteFile(target, []byte(""), 0644); err != nil {
-		return err
-	}
-	_ = exec.Command("chown", fmt.Sprintf("%s:%s", username, username), target).Run()
-	return nil
-}
-
-// CreateClientFolder creates a directory in jail
-func (c *ClientService) CreateClientFolder(username, dirPath, folderName string) error {
-	target, err := c.resolveJailPath(username, filepath.Join(dirPath, folderName))
-	if err != nil {
-		return err
-	}
-
-	if err := os.MkdirAll(target, 0755); err != nil {
-		return err
-	}
-	_ = exec.Command("chown", "-R", fmt.Sprintf("%s:%s", username, username), target).Run()
-	return nil
-}
-
-// DeleteClientFile deletes file or folder in jail
-func (c *ClientService) DeleteClientFile(username, filePath string) error {
-	target, err := c.resolveJailPath(username, filePath)
-	if err != nil {
-		return err
-	}
-
-	// Prevent deleting user root home directory
-	baseHome := fmt.Sprintf("/home/%s", username)
-	if filepath.Clean(target) == filepath.Clean(baseHome) {
-		return fmt.Errorf("cannot delete root home directory")
-	}
-
-	return os.RemoveAll(target)
-}
-
-// RenameClientFile renames a file or folder in jail
-func (c *ClientService) RenameClientFile(username, oldPath, newName string) error {
-	oldTarget, err := c.resolveJailPath(username, oldPath)
-	if err != nil {
-		return err
-	}
-
-	newTarget := filepath.Join(filepath.Dir(oldTarget), filepath.Base(newName))
-	if err := os.Rename(oldTarget, newTarget); err != nil {
-		return err
-	}
-	_ = exec.Command("chown", "-R", fmt.Sprintf("%s:%s", username, username), newTarget).Run()
-	return nil
-}
-
-// ChmodClientFile modifies permissions
-func (c *ClientService) ChmodClientFile(username, filePath, modeStr string) error {
-	target, err := c.resolveJailPath(username, filePath)
-	if err != nil {
-		return err
-	}
-
-	mode, err := strconv.ParseUint(modeStr, 8, 32)
-	if err != nil {
-		return fmt.Errorf("invalid octal permission mode: %s", modeStr)
-	}
-
-	return os.Chmod(target, os.FileMode(mode))
-}
-
-// ExtractClientArchive extracts a zip or tar archive inside user jail
-func (c *ClientService) ExtractClientArchive(username, archiveRelPath, destRelPath string) error {
-	archiveTarget, err := c.resolveJailPath(username, archiveRelPath)
-	if err != nil {
-		return err
-	}
-	destTarget, err := c.resolveJailPath(username, destRelPath)
-	if err != nil {
-		return err
-	}
-
-	_ = os.MkdirAll(destTarget, 0755)
-
-	if strings.HasSuffix(archiveTarget, ".zip") {
-		r, err := zip.OpenReader(archiveTarget)
-		if err != nil {
-			return err
-		}
-		defer r.Close()
-
-		for _, f := range r.File {
-			fpath := filepath.Join(destTarget, f.Name)
-			if !strings.HasPrefix(filepath.Clean(fpath), destTarget) {
-				continue
-			}
-			if f.FileInfo().IsDir() {
-				_ = os.MkdirAll(fpath, os.ModePerm)
-				continue
-			}
-			_ = os.MkdirAll(filepath.Dir(fpath), os.ModePerm)
-			outFile, err := os.OpenFile(fpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode())
-			if err != nil {
-				continue
-			}
-			rc, err := f.Open()
-			if err != nil {
-				outFile.Close()
-				continue
-			}
-			_, _ = io.Copy(outFile, rc)
-			outFile.Close()
-			rc.Close()
-		}
-	} else if strings.HasSuffix(archiveTarget, ".tar.gz") || strings.HasSuffix(archiveTarget, ".tgz") {
-		_ = exec.Command("tar", "-xzf", archiveTarget, "-C", destTarget).Run()
-	} else if strings.HasSuffix(archiveTarget, ".tar") {
-		_ = exec.Command("tar", "-xf", archiveTarget, "-C", destTarget).Run()
-	}
-
-	_ = exec.Command("chown", "-R", fmt.Sprintf("%s:%s", username, username), destTarget).Run()
-	return nil
-}
-
-// CompressClientArchive creates a zip archive of selected items
-func (c *ClientService) CompressClientArchive(username, targetDir, archiveName string, files []string) error {
-	destTarget, err := c.resolveJailPath(username, filepath.Join(targetDir, archiveName))
-	if err != nil {
-		return err
-	}
-
-	outZip, err := os.Create(destTarget)
-	if err != nil {
-		return err
-	}
-	defer outZip.Close()
-
-	w := zip.NewWriter(outZip)
-	defer w.Close()
-
-	for _, item := range files {
-		itemPath, err := c.resolveJailPath(username, filepath.Join(targetDir, item))
-		if err != nil {
-			continue
-		}
-
-		_ = filepath.Walk(itemPath, func(path string, info os.FileInfo, err error) error {
-			if err != nil {
-				return nil
-			}
-			rel, _ := filepath.Rel(filepath.Dir(itemPath), path)
-			header, err := zip.FileInfoHeader(info)
-			if err != nil {
-				return nil
-			}
-			header.Name = rel
-			if info.IsDir() {
-				header.Name += "/"
-			} else {
-				header.Method = zip.Deflate
-			}
-			writer, err := w.CreateHeader(header)
-			if err != nil {
-				return nil
-			}
-			if !info.IsDir() {
-				file, err := os.Open(path)
-				if err != nil {
-					return nil
-				}
-				defer file.Close()
-				_, _ = io.Copy(writer, file)
-			}
-			return nil
-		})
-	}
-
-	_ = exec.Command("chown", fmt.Sprintf("%s:%s", username, username), destTarget).Run()
-	return nil
-}
-
-// SearchClientFiles searches for files and code inside client jail
-func (c *ClientService) SearchClientFiles(username, keyword string) ([]map[string]any, error) {
-	baseHome, err := c.resolveJailPath(username, "/")
-	if err != nil {
-		return nil, err
-	}
-
-	var matches []map[string]any
-	keyword = strings.ToLower(keyword)
-
-	_ = filepath.Walk(baseHome, func(path string, info os.FileInfo, err error) error {
-		if err != nil || len(matches) >= 50 {
-			return nil
-		}
-		name := info.Name()
-		if strings.Contains(strings.ToLower(name), keyword) {
-			rel, _ := filepath.Rel(baseHome, path)
-			matches = append(matches, map[string]any{
-				"name":     name,
-				"is_dir":   info.IsDir(),
-				"size":     info.Size(),
-				"path":     rel,
-				"mod_time": info.ModTime().Format("2006-01-02 15:04:05"),
-			})
-		}
-		return nil
-	})
-
-	return matches, nil
-}
-
 // GitCloneClientRepo clones a repository into a directory in jail
 func (c *ClientService) GitCloneClientRepo(username, destPath, repoURL string) error {
 	u, err := ValidateRemoteURL(repoURL)
@@ -1139,7 +869,15 @@ func (c *ClientService) CreateFTPUser(username, ftpUser, ftpPass, subDir string,
 	if err != nil {
 		return err
 	}
-	_ = os.MkdirAll(homeDir, 0755)
+	// Created as the tenant: a root-owned folder would leave the sub-account unable to
+	// upload (553), and root must not follow tenant-controlled symlinks here.
+	tenant, err := LookupTenant(username)
+	if err != nil {
+		return err
+	}
+	if err := tenant.Do(func() error { return os.MkdirAll(homeDir, 0755) }); err != nil {
+		return fmt.Errorf("cannot create FTP folder: %w", err)
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1160,7 +898,7 @@ func (c *ClientService) CreateFTPUser(username, ftpUser, ftpPass, subDir string,
 	})
 
 	_ = c.writeFTPUsers(stored)
-	if err := GetFTPService().CreateSubAccount(fullFTPUser, ftpPass, username, homeDir); err != nil {
+	if err := GetFTPService().CreateSubAccount(fullFTPUser, ftpPass, username, homeDir, quotaMB); err != nil {
 		return err
 	}
 	return nil
@@ -1446,8 +1184,16 @@ func (c *ClientService) SavePHPConfig(username, version string, memoryLimit, upl
 		maxExec = 300
 	}
 
-	content := fmt.Sprintf("memory_limit = %dM\nupload_max_filesize = %dM\npost_max_size = %dM\nmax_execution_time = %d\n",
-		memoryLimit, uploadMax, uploadMax, maxExec)
+	managed := map[string]string{
+		"memory_limit":        fmt.Sprintf("%dM", memoryLimit),
+		"upload_max_filesize": fmt.Sprintf("%dM", uploadMax),
+		"post_max_size":       fmt.Sprintf("%dM", uploadMax),
+		"max_execution_time":  strconv.Itoa(maxExec),
+	}
+	tenant, err := LookupTenant(username)
+	if err != nil {
+		return err
+	}
 
 	sites, err := c.GetWebsites(username)
 	if err != nil {
@@ -1460,14 +1206,75 @@ func (c *ClientService) SavePHPConfig(username, version string, memoryLimit, upl
 		if site.DocumentRoot == "" {
 			continue
 		}
-		_ = os.MkdirAll(site.DocumentRoot, 0755)
-		iniPath := filepath.Join(site.DocumentRoot, ".user.ini")
-		if err := os.WriteFile(iniPath, []byte(content), 0644); err != nil {
+		// .user.ini lives in a folder the tenant controls, so it is written as the tenant
+		// (a symlink planted there must never make root write or chown another file).
+		if err := writeUserINI(tenant, filepath.Join(site.DocumentRoot, ".user.ini"), managed); err != nil {
 			return err
 		}
-		_ = exec.Command("chown", fmt.Sprintf("%s:%s", username, username), iniPath).Run()
 	}
 	return nil
+}
+
+// writeUserINI updates the managed keys of a .user.ini as the tenant and keeps every other
+// line the user wrote. The file is opened with O_NOFOLLOW, so a symlink is refused.
+func writeUserINI(tenant *TenantIdentity, iniPath string, managed map[string]string) error {
+	return tenant.Do(func() error {
+		if err := os.MkdirAll(filepath.Dir(iniPath), 0755); err != nil {
+			return err
+		}
+		var existing []byte
+		if f, err := os.OpenFile(iniPath, os.O_RDONLY|syscall.O_NOFOLLOW, 0); err == nil {
+			existing, _ = io.ReadAll(io.LimitReader(f, 1<<20))
+			f.Close()
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("%s: %w", iniPath, err)
+		}
+		out := mergeUserINI(string(existing), managed)
+		f, err := os.OpenFile(iniPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0644)
+		if err != nil {
+			return fmt.Errorf("%s: %w", iniPath, err)
+		}
+		if _, err := f.WriteString(out); err != nil {
+			f.Close()
+			return err
+		}
+		return f.Close()
+	})
+}
+
+// mergeUserINI replaces the managed keys in content (in place) and appends missing ones.
+func mergeUserINI(content string, managed map[string]string) string {
+	seen := map[string]bool{}
+	var lines []string
+	if strings.TrimSpace(content) != "" {
+		for _, line := range strings.Split(strings.TrimRight(content, "\n"), "\n") {
+			t := strings.TrimSpace(line)
+			if t != "" && !strings.HasPrefix(t, ";") && !strings.HasPrefix(t, "#") {
+				if k, _, ok := strings.Cut(t, "="); ok {
+					key := strings.ToLower(strings.TrimSpace(k))
+					if v, isManaged := managed[key]; isManaged {
+						if seen[key] {
+							continue
+						}
+						seen[key] = true
+						line = key + " = " + v
+					}
+				}
+			}
+			lines = append(lines, line)
+		}
+	}
+	keys := make([]string, 0, len(managed))
+	for k := range managed {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !seen[k] {
+			lines = append(lines, k+" = "+managed[k])
+		}
+	}
+	return strings.Join(lines, "\n") + "\n"
 }
 
 func ParsePHPMemoryMB(raw string) int {
@@ -1629,61 +1436,6 @@ func (c *ClientService) mailboxOwnedBy(username, emailAddr string) (bool, error)
 		}
 	}
 	return false, nil
-}
-
-func (c *ClientService) GenerateBackup(username string) (string, error) {
-	backupDir := "/var/akpanel/backups"
-	_ = os.MkdirAll(backupDir, 0755)
-
-	fileName := fmt.Sprintf("backup_%s_%s.tar.gz", username, time.Now().Format("20060102_150405"))
-	archivePath := filepath.Join(backupDir, fileName)
-
-	userHome := fmt.Sprintf("/home/%s", username)
-	if _, err := os.Stat(userHome); os.IsNotExist(err) {
-		userHome = filepath.Join("/var/www/sites", username)
-	}
-	_ = os.MkdirAll(userHome, 0755)
-
-	dumpFile := filepath.Join(userHome, "mysql_dumps.sql")
-	cmdDump := fmt.Sprintf("mysqldump --databases $(mysql -e \"SHOW DATABASES LIKE '%s_%%';\" 2>/dev/null | grep -v Database) > %s 2>/dev/null || true", username, dumpFile)
-	_ = exec.Command("bash", "-c", cmdDump).Run()
-
-	baseDir := filepath.Dir(userHome)
-	userFolder := filepath.Base(userHome)
-	cmdTar := fmt.Sprintf("tar -czf %s -C %s %s", archivePath, baseDir, userFolder)
-	if err := exec.Command("bash", "-c", cmdTar).Run(); err != nil {
-		return "", fmt.Errorf("failed to create backup archive: %w", err)
-	}
-
-	_ = os.Remove(dumpFile)
-	return fileName, nil
-}
-
-func (c *ClientService) ListBackups(username string) ([]ClientBackupArchive, error) {
-	backupDir := "/var/akpanel/backups"
-	_ = os.MkdirAll(backupDir, 0755)
-
-	entries, err := os.ReadDir(backupDir)
-	if err != nil {
-		return []ClientBackupArchive{}, nil
-	}
-
-	prefix := fmt.Sprintf("backup_%s_", username)
-	var list []ClientBackupArchive
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasPrefix(e.Name(), prefix) && strings.HasSuffix(e.Name(), ".tar.gz") {
-			info, err := e.Info()
-			if err == nil {
-				sizeMB := float64(info.Size()) / (1024 * 1024)
-				list = append(list, ClientBackupArchive{
-					FileName:  e.Name(),
-					SizeMB:    float64(int(sizeMB*100)) / 100,
-					CreatedAt: info.ModTime().Format("2006-01-02 15:04:05"),
-				})
-			}
-		}
-	}
-	return list, nil
 }
 
 // Unused imports guard

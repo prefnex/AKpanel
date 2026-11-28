@@ -190,12 +190,12 @@ func siteOwner(cfg WebsiteConfig) string {
 	return owner
 }
 
-// sitePHPVersion: an account's sites run on the account version; root sites on their own
-// version, else the server default for the backend that runs them.
-func sitePHPVersion(cfg WebsiteConfig, owner string, backend domain.Backend) string {
+// sitePHPVersion: an account's sites run on their own pick (php_override) or the account
+// version; root sites on their own version, else the server default for their backend.
+func sitePHPVersion(cfg WebsiteConfig, row *models.Website, owner string, backend domain.Backend) string {
 	if isAccountOwner(owner) {
 		if acc, err := NewUserAccountService().GetUser(owner); err == nil && acc != nil && acc.PHPVersion != "" {
-			return paths.DetectInstalledPHPVersion(acc.PHPVersion)
+			return effectiveSitePHP(row, acc.PHPVersion)
 		}
 	}
 	if v := strings.TrimSpace(cfg.PHPVersion); paths.PHPFPMInstalled(v) {
@@ -217,7 +217,7 @@ func (w *WebStackService) buildSiteViewWith(mode domain.Mode, cfg WebsiteConfig,
 
 	// Resolve once to know the backend, then again with the right version for cgi checks.
 	eff := domain.ResolveStack(mode, req, true)
-	version := sitePHPVersion(cfg, owner, eff.Backend)
+	version := sitePHPVersion(cfg, row, owner, eff.Backend)
 	eff = domain.ResolveStack(mode, req, cgiHandlerAvailable(version))
 
 	root := cfg.RootPath
@@ -231,6 +231,11 @@ func (w *WebStackService) buildSiteViewWith(mode domain.Mode, cfg WebsiteConfig,
 	sockCfg := cfg
 	sockCfg.PHPVersion = version
 	sockCfg.OwnerUsername = owner
+	if isAccountOwner(owner) {
+		// Always derive the socket from the site's version: a caller-supplied socket may be
+		// the account's, while this site runs on its own version.
+		sockCfg.PHPSocket = ""
+	}
 	sslCert, sslKey := siteSSLPaths(cfg.Domain)
 
 	v := siteView{
@@ -454,7 +459,7 @@ func (w *WebStackService) buildSiteViewNoSideEffects(mode domain.Mode, cfg Websi
 	req := stackRequest(cfg, row)
 	owner := siteOwner(cfg)
 	eff := domain.ResolveStack(mode, req, true)
-	version := sitePHPVersion(cfg, owner, eff.Backend)
+	version := sitePHPVersion(cfg, row, owner, eff.Backend)
 	eff = domain.ResolveStack(mode, req, cgiHandlerAvailable(version))
 	return siteView{}, SiteResult{Domain: cfg.Domain, Requested: req, Effective: eff}
 }

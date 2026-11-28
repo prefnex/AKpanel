@@ -186,8 +186,8 @@ func RewriteAllPools() (int, error) {
 			}
 			continue
 		}
-		if err := php.RestartFPM(version); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("php%s-fpm restart failed: %w", version, err)
+		if err := php.ReloadFPM(version); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("php%s-fpm reload failed: %w", version, err)
 		}
 	}
 	return count, firstErr

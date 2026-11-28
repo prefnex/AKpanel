@@ -1,270 +1,131 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  Cpu, 
-  Database, 
-  ExternalLink, 
-  ShieldCheck, 
-  Zap, 
-  Server, 
-  Save, 
-  RefreshCw, 
-  Lock, 
-  Check, 
-  FileCode,
-  Layers,
-  Sparkles
-} from 'lucide-react';
-import { Button } from '../../components/ui/button';
-import { Input } from '../../components/ui/input';
-import { Badge } from '../../components/ui/badge';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import { Code2, Globe, Info, Loader2, Save } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import PageHeader from '@/components/app/PageHeader';
+import { api } from '@/lib/api';
+import { cn } from '@/lib/utils';
 
-export default function ClientPHPPage({ showToast, username, serverIP }) {
-  const [selectedVersion, setSelectedVersion] = useState('');
-  const [activeVersion, setActiveVersion] = useState('');
-  const [availableVersions, setAvailableVersions] = useState([]);
-  const [serverDefault, setServerDefault] = useState('');
-  const [memoryLimit, setMemoryLimit] = useState('256M');
-  const [uploadMax, setUploadMax] = useState('64M');
-  const [maxExecution, setMaxExecution] = useState(300);
-  const [ramCapMB, setRamCapMB] = useState(0);
-  const [pmaSSOData, setPmaSSOData] = useState(null);
-  const [loading, setLoading] = useState(false);
+const MB = (v) => parseInt(String(v || '').replace(/[^0-9]/g, ''), 10) || 0;
 
-  const token = localStorage.getItem('akpanel_client_token');
+function Row({ label, help, children }) {
+  return (
+    <div className="flex flex-col gap-2 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+      <div className="min-w-0 space-y-0.5">
+        <p className="text-sm font-medium">{label}</p>
+        {help && <p className="text-xs text-muted-foreground">{help}</p>}
+      </div>
+      <div className="shrink-0 sm:w-56">{children}</div>
+    </div>
+  );
+}
 
-  const fetchPHPConfig = async () => {
-    try {
-      const res = await fetch('/api/client/php/config', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      if (data.status && data.data) {
-        setSelectedVersion(data.data.active_version || '');
-        setActiveVersion(data.data.active_version || '');
-        setAvailableVersions(data.data.available_versions || []);
-        setServerDefault(data.data.server_default || '');
-        if (data.data.memory_limit) setMemoryLimit(data.data.memory_limit);
-        if (data.data.upload_max_filesize) setUploadMax(data.data.upload_max_filesize);
-        if (data.data.max_execution_time) setMaxExecution(data.data.max_execution_time);
-        setRamCapMB(data.data.ram_limit_mb || 0);
-      }
-    } catch (err) {
-      console.error(err);
-    }
-  };
-
-  const fetchPmaSSO = async () => {
-    try {
-      const res = await fetch('/api/client/phpmyadmin/sso', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      if (data.status) {
-        setPmaSSOData(data.data);
-      }
-    } catch (err) {
-      console.error(err);
-    }
-  };
+export default function ClientPHPPage() {
+  const qc = useQueryClient();
+  const cfg = useQuery({ queryKey: ['client', 'php'], queryFn: () => api.get('/api/client/php/config').then((r) => r.data || {}) });
+  const d = cfg.data || {};
+  const [version, setVersion] = useState('');
+  const [memory, setMemory] = useState(256);
+  const [upload, setUpload] = useState(64);
+  const [exec, setExec] = useState(300);
 
   useEffect(() => {
-    fetchPHPConfig();
-    fetchPmaSSO();
-  }, []);
+    if (!cfg.data) return;
+    setVersion(d.active_version || '');
+    setMemory(MB(d.memory_limit) || 256);
+    setUpload(MB(d.upload_max_filesize) || 64);
+    setExec(Number(d.max_execution_time) || 300);
+  }, [cfg.data]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleLaunchPma = async () => {
-    try {
-      const res = await fetch('/api/client/phpmyadmin/sso', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      if (data.status && data.data && (data.data.redirect_url || data.data.url)) {
-        window.open(data.data.redirect_url || data.data.url, '_blank');
-      } else {
-        window.open('/phpmyadmin', '_blank');
-      }
-    } catch (err) {
-      window.open('/phpmyadmin', '_blank');
-    }
-  };
+  const cap = Number(d.ram_limit_mb) || 0;
+  const memOptions = [64, 128, 256, 512, 768, 1024, 2048, 4096].filter((m) => !cap || m <= cap);
+  if (cap && !memOptions.includes(cap)) memOptions.push(cap);
+  const dirty = cfg.data && (version !== d.active_version || memory !== MB(d.memory_limit) || upload !== MB(d.upload_max_filesize) || exec !== Number(d.max_execution_time));
 
-  const handleSaveConfig = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    try {
-      const res = await fetch('/api/client/php/config', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          version: selectedVersion,
-          memory_limit: memoryLimit,
-          upload_max_filesize: uploadMax,
-          max_execution_time: maxExecution,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || data.status === false) {
-        throw new Error(data.message || 'Failed to save PHP configuration');
-      }
-      if (data.data) {
-        if (data.data.memory_limit) setMemoryLimit(data.data.memory_limit);
-        if (data.data.ram_limit_mb) setRamCapMB(data.data.ram_limit_mb);
-      }
-      showToast(data.message || 'PHP Runtime environment saved successfully!', 'success');
-      fetchPHPConfig();
-    } catch (err) {
-      showToast(err.message, 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const save = useMutation({
+    mutationFn: () => api.post('/api/client/php/config', { version, memory_limit: `${memory}M`, upload_max_filesize: `${upload}M`, max_execution_time: exec }),
+    onSuccess: (r) => { toast.success(r.message || 'Saved'); qc.invalidateQueries({ queryKey: ['client'] }); },
+    onError: (e) => toast.error(e.message, { duration: 10000 }),
+  });
 
   return (
     <div className="space-y-6">
-      {/* Top Banner */}
-      <div className="bg-zinc-900/60 p-6 rounded-2xl border border-zinc-800/80 backdrop-blur-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-xl font-bold text-white tracking-tight">PHP Runtime & Database Studio</h2>
-            <Badge variant="outline" className="bg-emerald-950/40 text-emerald-400 border-emerald-500/30 text-xs">
-              Multi-PHP Engine
-            </Badge>
-          </div>
-          <p className="text-xs text-zinc-400 mt-1">Configure PHP versions, execution thresholds, upload limits, and open isolated phpMyAdmin with tenant credentials.</p>
-        </div>
-      </div>
+      <PageHeader
+        title="PHP settings"
+        description="The PHP version for your account and the limits your sites run with."
+        actions={<Button onClick={() => save.mutate()} disabled={!dirty || save.isPending}>{save.isPending ? <Loader2 className="animate-spin" /> : <Save />}Save changes</Button>}
+      />
 
-      {/* phpMyAdmin Isolated SSO Card */}
-      <div className="bg-gradient-to-br from-zinc-900/90 via-zinc-950 to-emerald-950/20 p-6 rounded-2xl border border-emerald-500/30 shadow-2xl relative overflow-hidden backdrop-blur-xl">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 relative z-10">
-          <div className="flex items-center gap-4">
-            <div className="p-3.5 bg-emerald-500/10 rounded-2xl border border-emerald-500/30 text-emerald-400">
-              <Database className="w-8 h-8" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-lg font-bold text-white">phpMyAdmin Database Studio</h3>
-                <Badge className="bg-emerald-500 text-zinc-950 font-bold text-[10px]">Isolated Tenant User</Badge>
-              </div>
-              <p className="text-xs text-zinc-400 mt-1">
-                Single-Sign-On into phpMyAdmin locked strictly to your account user <code className="text-emerald-400 font-mono font-bold">{username}</code>. You can only inspect and manage your own databases (<code className="text-zinc-300 font-mono">{username}_*</code>).
-              </p>
-            </div>
-          </div>
-
-          <Button 
-            onClick={handleLaunchPma}
-            className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold gap-2 px-5 py-5 rounded-xl shadow-lg shadow-emerald-950 shrink-0"
-          >
-            <ExternalLink className="w-4 h-4" /> Open phpMyAdmin
-          </Button>
-        </div>
-      </div>
-
-      {/* PHP Version Selector & Limits */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* PHP Version Picker */}
-        <div className="bg-zinc-950/80 p-6 rounded-2xl border border-zinc-800 backdrop-blur-xl space-y-4">
-          <div className="flex items-center gap-2 text-white font-bold text-sm">
-            <Cpu className="w-4 h-4 text-emerald-400" />
-            <h3>PHP Version</h3>
-          </div>
-          <p className="text-xs text-zinc-400">One version for the whole account: all your websites and the <code className="text-zinc-300 font-mono">php</code> command in SSH use it.</p>
-
-          <div className="space-y-2 pt-2">
-            {availableVersions.map((ver) => ({
-              ver,
-              label: `PHP ${ver}`,
-              note: [ver === activeVersion && 'Running now', ver === serverDefault && 'Server default'].filter(Boolean).join(' · ') || 'FPM FastCGI Handler',
-            })).map((item) => (
-              <div
-                key={item.ver}
-                onClick={() => setSelectedVersion(item.ver)}
-                className={`p-3.5 rounded-xl border flex items-center justify-between cursor-pointer transition ${
-                  selectedVersion === item.ver
-                    ? 'bg-emerald-950/40 border-emerald-500/50 text-white'
-                    : 'bg-zinc-900/40 border-zinc-800 text-zinc-400 hover:bg-zinc-900'
-                }`}
-              >
-                <div>
-                  <span className="font-bold text-xs">{item.label}</span>
-                  <div className="text-[10px] text-zinc-500 mt-0.5">{item.note}</div>
+      {cfg.isLoading ? <Skeleton className="h-96" /> : (
+        <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
+          <div className="space-y-4">
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="flex items-center gap-2 text-base"><Code2 className="h-4 w-4" />PHP version</CardTitle>
+                <CardDescription>Used by every site that has not picked its own version, and by the <span className="font-mono">php</span> command over SSH.</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {(d.available_versions || []).map((v) => (
+                    <button
+                      type="button"
+                      key={v}
+                      onClick={() => setVersion(v)}
+                      className={cn('flex items-center justify-between rounded-lg border p-3 text-left transition-colors', version === v ? 'border-primary bg-primary/5 ring-1 ring-primary/40' : 'hover:bg-muted/50')}
+                    >
+                      <span className="font-mono text-lg font-semibold">{v}</span>
+                      <span className="flex flex-col items-end gap-1">
+                        {v === d.active_version && <Badge variant="success">Current</Badge>}
+                        {v === d.server_default && <Badge variant="muted">Server default</Badge>}
+                      </span>
+                    </button>
+                  ))}
                 </div>
-                {selectedVersion === item.ver && (
-                  <Badge className="bg-emerald-500 text-zinc-950 font-bold text-[10px] gap-1">
-                    <Check className="w-3 h-3" /> Selected
-                  </Badge>
-                )}
-              </div>
-            ))}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-0"><CardTitle className="text-base">Limits</CardTitle></CardHeader>
+              <CardContent className="divide-y">
+                <Row label="Memory per request" help={cap ? `memory_limit — your plan allows up to ${cap} MB.` : 'memory_limit'}>
+                  <Select value={String(memory)} onValueChange={(v) => setMemory(Number(v))}>
+                    <SelectTrigger className="font-mono"><SelectValue /></SelectTrigger>
+                    <SelectContent>{memOptions.sort((a, b) => a - b).map((m) => <SelectItem key={m} value={String(m)} className="font-mono">{m >= 1024 ? `${m / 1024} GB` : `${m} MB`}</SelectItem>)}</SelectContent>
+                  </Select>
+                </Row>
+                <Row label="Largest upload" help="upload_max_filesize and post_max_size">
+                  <Select value={String(upload)} onValueChange={(v) => setUpload(Number(v))}>
+                    <SelectTrigger className="font-mono"><SelectValue /></SelectTrigger>
+                    <SelectContent>{[8, 16, 32, 64, 128, 256, 512, 1024].map((m) => <SelectItem key={m} value={String(m)} className="font-mono">{m >= 1024 ? '1 GB' : `${m} MB`}</SelectItem>)}</SelectContent>
+                  </Select>
+                </Row>
+                <Row label="Max execution time" help="max_execution_time — long imports may need more">
+                  <Select value={String(exec)} onValueChange={(v) => setExec(Number(v))}>
+                    <SelectTrigger className="font-mono"><SelectValue /></SelectTrigger>
+                    <SelectContent>{[30, 60, 120, 300, 600, 900].map((s) => <SelectItem key={s} value={String(s)} className="font-mono">{s >= 60 ? `${s / 60} min` : `${s} s`}</SelectItem>)}</SelectContent>
+                  </Select>
+                </Row>
+              </CardContent>
+            </Card>
           </div>
+
+          <Card className="h-fit">
+            <CardHeader className="pb-2"><CardTitle className="flex items-center gap-2 text-base"><Info className="h-4 w-4" />Good to know</CardTitle></CardHeader>
+            <CardContent className="space-y-3 text-sm text-muted-foreground">
+              <p>Need a different version for one site only? Pick it on the site's card.</p>
+              <Button variant="outline" size="sm" asChild><Link to="/websites"><Globe />Per-site PHP on Domains</Link></Button>
+              <p>Limits are written to each site's <span className="font-mono">.user.ini</span>; lines you added yourself are kept. PHP picks up changes within five minutes.</p>
+              {d.max_php_children > 0 && <p>Your plan runs up to <span className="font-medium text-foreground">{d.max_php_children}</span> PHP requests at the same time.</p>}
+            </CardContent>
+          </Card>
         </div>
-
-        {/* Resource Thresholds Form */}
-        <div className="lg:col-span-2 bg-zinc-950/80 p-6 rounded-2xl border border-zinc-800 backdrop-blur-xl space-y-4">
-          <div className="flex items-center gap-2 text-white font-bold text-sm">
-            <Layers className="w-4 h-4 text-cyan-400" />
-            <h3>php.ini Directives & Limits</h3>
-          </div>
-          <p className="text-xs text-zinc-400">Customize memory and execution bounds applied to your scripts.</p>
-          {ramCapMB > 0 && (
-            <p className="text-[11px] text-amber-400">Package RAM cap is {ramCapMB}M. Saving a higher memory_limit is clamped to that value.</p>
-          )}
-
-          <form onSubmit={handleSaveConfig} className="space-y-4 pt-2">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="text-xs text-zinc-400 font-medium">Memory Limit (memory_limit)</label>
-                <Input 
-                  value={memoryLimit}
-                  onChange={(e) => setMemoryLimit(e.target.value)}
-                  className="mt-1 bg-zinc-900 border-zinc-700 text-xs font-mono"
-                  placeholder="256M"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs text-zinc-400 font-medium">Upload Max Filesize (upload_max_filesize)</label>
-                <Input 
-                  value={uploadMax}
-                  onChange={(e) => setUploadMax(e.target.value)}
-                  className="mt-1 bg-zinc-900 border-zinc-700 text-xs font-mono"
-                  placeholder="64M"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs text-zinc-400 font-medium">Max Execution Time (seconds)</label>
-                <Input 
-                  type="number"
-                  value={maxExecution}
-                  onChange={(e) => setMaxExecution(parseInt(e.target.value) || 300)}
-                  className="mt-1 bg-zinc-900 border-zinc-700 text-xs font-mono"
-                  placeholder="300"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs text-zinc-400 font-medium">OPcache Acceleration</label>
-                <div className="mt-1 p-2 bg-zinc-900 rounded-lg border border-zinc-800 flex items-center justify-between text-xs">
-                  <span className="text-zinc-300 font-medium">Zend OPcache JIT</span>
-                  <Badge className="bg-emerald-950/60 text-emerald-400 border border-emerald-500/30 text-[10px]">Enabled</Badge>
-                </div>
-              </div>
-            </div>
-
-            <div className="pt-2 flex justify-end">
-              <Button type="submit" disabled={loading} className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold gap-1.5 shadow-lg shadow-emerald-950">
-                <Save className="w-4 h-4" />
-                {loading ? 'Saving Settings...' : 'Save PHP Configuration'}
-              </Button>
-            </div>
-          </form>
-        </div>
-      </div>
+      )}
     </div>
   );
 }

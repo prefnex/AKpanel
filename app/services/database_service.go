@@ -234,16 +234,21 @@ func (d *DatabaseService) EnsurePhpMyAdminSetup() {
 		pmaPass := persistSecret("pma_control_pass", 24)
 		sqlInit := fmt.Sprintf(
 			"CREATE DATABASE IF NOT EXISTS phpmyadmin DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; "+
-				"CREATE USER IF NOT EXISTS 'pma'@'localhost' IDENTIFIED BY '%s'; "+
-				"ALTER USER 'pma'@'localhost' IDENTIFIED BY '%s'; "+
-				"GRANT ALL PRIVILEGES ON phpmyadmin.* TO 'pma'@'localhost'; "+
+				// phpMyAdmin connects over TCP to 127.0.0.1, which MariaDB matches as
+				// 'pma'@'127.0.0.1' — a separate account from 'pma'@'localhost' (socket).
+				"CREATE USER IF NOT EXISTS 'pma'@'localhost' IDENTIFIED BY '%[1]s'; "+
+				"CREATE USER IF NOT EXISTS 'pma'@'127.0.0.1' IDENTIFIED BY '%[1]s'; "+
+				"ALTER USER 'pma'@'localhost' IDENTIFIED BY '%[1]s'; "+
+				"ALTER USER 'pma'@'127.0.0.1' IDENTIFIED BY '%[1]s'; "+
+				"GRANT SELECT, INSERT, UPDATE, DELETE ON phpmyadmin.* TO 'pma'@'localhost'; "+
+				"GRANT SELECT, INSERT, UPDATE, DELETE ON phpmyadmin.* TO 'pma'@'127.0.0.1'; "+
 				"FLUSH PRIVILEGES;",
-			pmaPass, pmaPass,
+			pmaPass,
 		)
 		_ = ExecMySQL(sqlInit)
 
 		if _, err := os.Stat("/usr/share/phpmyadmin/sql/create_tables.sql"); err == nil {
-			_ = exec.Command("bash", "-c", "mysql --protocol=socket -u root phpmyadmin < /usr/share/phpmyadmin/sql/create_tables.sql 2>/dev/null || true").Run()
+			importSQLFile("phpmyadmin", "/usr/share/phpmyadmin/sql/create_tables.sql")
 		}
 
 		configDb := fmt.Sprintf("<?php\n$dbuser='pma';\n$dbpass='%s';\n$basepath='';\n$dbname='phpmyadmin';\n$dbserver='127.0.0.1';\n$dbport='3306';\n$dbtype='mysql';\n", pmaPass)
@@ -255,7 +260,17 @@ func (d *DatabaseService) EnsurePhpMyAdminSetup() {
 		pmaConf := fmt.Sprintf(`<?php
 $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
     || (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https');
-$cfg['PmaAbsoluteUri'] = '';
+// Behind the panel proxy PHP sees Host: 127.0.0.1:8085. Build the public URL from the
+// forwarded host instead, so titles, links and redirects use the panel address.
+$fwdHost = (string)($_SERVER['HTTP_X_FORWARDED_HOST'] ?? '');
+$fwdPrefix = (string)($_SERVER['HTTP_X_FORWARDED_PREFIX'] ?? '');
+if ($fwdHost !== '' && preg_match('/^[A-Za-z0-9.\-]+(:[0-9]{1,5})?$/', $fwdHost) && $fwdPrefix === '/phpmyadmin') {
+    $_SERVER['HTTP_HOST'] = $fwdHost;
+    $_SERVER['SERVER_NAME'] = preg_replace('/:[0-9]+$/', '', $fwdHost);
+    $cfg['PmaAbsoluteUri'] = ($https ? 'https' : 'http') . '://' . $fwdHost . '/phpmyadmin/';
+} else {
+    $cfg['PmaAbsoluteUri'] = '';
+}
 $cfg['ForceSSL'] = false;
 $cfg['is_https'] = $https;
 $cfg['blowfish_secret'] = '%s';

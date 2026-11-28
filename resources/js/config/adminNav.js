@@ -1,6 +1,6 @@
 import {
   LayoutDashboard, Users, Package, Globe, Network, Mail, Server, ShieldCheck, Code2,
-  Database, FolderTree, SquareTerminal, Flame, Settings, LayoutTemplate, GitBranch,
+  Database, FolderTree, SquareTerminal, Flame, Settings, LayoutTemplate, GitBranch, ArchiveRestore,
 } from 'lucide-react';
 
 // Single source of truth for admin navigation: sidebar, breadcrumbs and ⌘K palette.
@@ -92,6 +92,7 @@ export const adminNav = [
   {
     label: 'Server',
     items: [
+      { title: 'Backups', url: '/backups', icon: ArchiveRestore },
       { title: 'File manager', url: '/filemanager', icon: FolderTree },
       { title: 'Terminal', url: '/terminal', icon: SquareTerminal },
       { title: 'Firewall', url: '/firewall', icon: Flame },

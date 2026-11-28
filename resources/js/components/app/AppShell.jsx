@@ -35,10 +35,17 @@ function NavItem({ item, pathname, badge }) {
     return (
       <SidebarMenuItem>
         <SidebarMenuButton asChild isActive={active} tooltip={item.title}>
-          <Link to={item.url} onClick={close}>
-            {item.icon && <item.icon />}
-            <span>{item.title}</span>
-          </Link>
+          {item.newTab ? (
+            <a href={item.url} target="_blank" rel="noopener" onClick={close}>
+              {item.icon && <item.icon />}
+              <span>{item.title}</span>
+            </a>
+          ) : (
+            <Link to={item.url} onClick={close}>
+              {item.icon && <item.icon />}
+              <span>{item.title}</span>
+            </Link>
+          )}
         </SidebarMenuButton>
         {badge != null && <SidebarMenuBadge>{badge}</SidebarMenuBadge>}
       </SidebarMenuItem>

@@ -181,6 +181,11 @@ export default function ClientApp() {
 
   const username = user?.username || stats?.username || 'user';
   const isFileManager = ['/files', '/filemanager', '/filemanager/standalone'].includes(location.pathname);
+  // The file manager always opens in its own tab, optionally at a site's folder.
+  const openFileManager = (dir) => {
+    const q = dir ? `?path=${encodeURIComponent(dir)}` : '';
+    window.open(`/filemanager/standalone${q}`, '_blank', 'noopener');
+  };
   const fileManager = (
     <FileManagerV2
       showToast={showToast}
@@ -224,11 +229,11 @@ export default function ClientApp() {
         <Routes location={location}>
           <Route path="/" element={<ClientDashboard stats={stats} showToast={showToast} />} />
           <Route path="/dashboard" element={<Navigate to="/" replace />} />
-          <Route path="/websites" element={<ClientWebsitesPage showToast={showToast} onNavigateFiles={() => navigate('/files')} />} />
+          <Route path="/websites" element={<ClientWebsitesPage showToast={showToast} onNavigateFiles={openFileManager} />} />
           <Route path="/dns" element={<ClientDNSPage showToast={showToast} />} />
           <Route path="/databases" element={<ClientDatabasesPage showToast={showToast} username={username} />} />
-          <Route path="/files" element={fileManager} />
-          <Route path="/filemanager" element={fileManager} />
+          <Route path="/files" element={<Navigate to="/filemanager/standalone" replace />} />
+          <Route path="/filemanager" element={<Navigate to="/filemanager/standalone" replace />} />
           <Route path="/ftp" element={<ClientFTPPage showToast={showToast} username={username} serverIP={stats?.server_ip} />} />
           <Route path="/emails" element={<ClientEmailsPage showToast={showToast} />} />
           <Route path="/cron" element={<ClientCronPage showToast={showToast} username={username} />} />

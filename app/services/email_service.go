@@ -1085,14 +1085,32 @@ class akpanel_sso extends rcube_plugin
     }
 }
 `
-	for _, root := range []string{rcRoot, "/usr/share/roundcube"} {
+	// Debian's Roundcube hardcodes INSTALL_PATH=/var/lib/roundcube/ and loads plugins from
+	// /var/lib/roundcube/plugins (a real directory of per-plugin symlinks), whichever
+	// directory the web server serves. Writing only /usr/share/roundcube/plugins leaves
+	// the plugin unloaded and SSO silently falls back to the login form.
+	seen := map[string]bool{}
+	for _, root := range []string{rcRoot, "/usr/share/roundcube", "/var/lib/roundcube"} {
+		if _, err := os.Stat(filepath.Join(root, "plugins")); err != nil {
+			continue
+		}
 		dir := filepath.Join(root, "plugins", "akpanel_sso")
+		if real, err := filepath.EvalSymlinks(filepath.Join(root, "plugins")); err == nil {
+			if seen[real] {
+				continue
+			}
+			seen[real] = true
+		}
 		_ = os.MkdirAll(dir, 0755)
 		_ = os.WriteFile(filepath.Join(dir, "akpanel_sso.php"), []byte(plugin), 0644)
 	}
 }
 
-func importRoundcubeSQL(sqlFile string) {
+func importRoundcubeSQL(sqlFile string) { importSQLFile("roundcubemail", sqlFile) }
+
+// importSQLFile loads a schema file into db as MariaDB root (password from the secrets
+// store, or the unix socket on fresh installs). Errors such as "table exists" are ignored.
+func importSQLFile(db, sqlFile string) {
 	f, err := os.Open(sqlFile)
 	if err != nil {
 		return
@@ -1104,9 +1122,9 @@ func importRoundcubeSQL(sqlFile string) {
 	}
 	var cmd *exec.Cmd
 	if rootPass != "" {
-		cmd = WithMySQLPassword(exec.Command("mysql", "-u", "root", "roundcubemail"), rootPass)
+		cmd = WithMySQLPassword(exec.Command("mysql", "-u", "root", db), rootPass)
 	} else {
-		cmd = exec.Command("mysql", "--protocol=socket", "-u", "root", "roundcubemail")
+		cmd = exec.Command("mysql", "--protocol=socket", "-u", "root", db)
 	}
 	cmd.Stdin = f
 	_ = cmd.Run()
@@ -1135,6 +1153,7 @@ func (s *EmailService) EnsureRoundcubeWebmail() {
 	}
 	writeRoundcubePHPConfig(dbPass, desKey)
 	writeRoundcubeSSOPlugin(paths.RoundcubeWebRoot())
+	PatchRoundcubeForNewPHP()
 	_ = os.MkdirAll("/var/lib/akpanel/webmail-sso", 0750)
 	_ = exec.Command("chown", "root:www-data", "/var/lib/akpanel/webmail-sso").Run()
 
@@ -1161,22 +1180,7 @@ Alias /roundcube %s
 	_ = os.WriteFile("/etc/apache2/conf-available/roundcube.conf", []byte(apacheConf), 0644)
 	_ = exec.Command("bash", "-c", "a2enconf roundcube 2>/dev/null; systemctl reload apache2 2>/dev/null || service apache2 reload 2>/dev/null").Run()
 
-	phpSock := "unix:" + paths.PHPSocket(paths.DefaultPHPVersion())
-	_ = os.MkdirAll("/etc/nginx/snippets", 0755)
-	nginxSnippet := fmt.Sprintf(`location /webmail {
-    alias %s;
-    index index.php index.html;
-    try_files $uri $uri/ /webmail/index.php?$query_string;
-    location ~ \.php$ {
-        try_files $uri =404;
-        include fastcgi_params;
-        fastcgi_pass %s;
-        fastcgi_param SCRIPT_FILENAME $request_filename;
-        fastcgi_read_timeout 300;
-    }
-}
-`, rcRoot, phpSock)
-	_ = os.WriteFile("/etc/nginx/snippets/webmail.conf", []byte(nginxSnippet), 0644)
+	writeWebmailSnippet()
 	_ = exec.Command("bash", "-c", "nginx -t 2>/dev/null && (systemctl reload nginx 2>/dev/null || service nginx reload 2>/dev/null)").Run()
 }
 

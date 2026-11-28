@@ -1,246 +1,168 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  Globe, 
-  Plus, 
-  Trash2, 
-  ExternalLink, 
-  ShieldCheck, 
-  Folder, 
-  Cpu, 
-  Lock, 
-  RefreshCw,
-  Search,
-  CheckCircle2
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import {
+  ExternalLink, FolderOpen, Globe, Loader2, Lock, LockOpen, MoreHorizontal, Pencil, Plus, Trash2,
 } from 'lucide-react';
-import { Card } from '../../components/ui/card';
-import { Button } from '../../components/ui/button';
-import { Input } from '../../components/ui/input';
-import { Badge } from '../../components/ui/badge';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../../components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from '@/components/ui/dialog';
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import PageHeader from '@/components/app/PageHeader';
+import EmptyState from '@/components/app/EmptyState';
+import ConfirmDialog from '@/components/app/ConfirmDialog';
+import { api } from '@/lib/api';
+import { CopyButton } from './clientUI';
 
-export default function ClientWebsitesPage({ showToast, onNavigateFiles }) {
-  const [websites, setWebsites] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [isAddOpen, setIsAddOpen] = useState(false);
-  const [newDomain, setNewDomain] = useState('');
-  const [search, setSearch] = useState('');
+const FOLLOW = '__account__';
 
-  const fetchWebsites = async () => {
-    setLoading(true);
-    try {
-      const res = await fetch('/api/client/websites');
-      if (res.ok) {
-        const json = await res.json();
-        setWebsites(json.data || []);
-      }
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setLoading(false);
-    }
-  };
+function PHPPicker({ site, versions, accountPHP }) {
+  const qc = useQueryClient();
+  const change = useMutation({
+    mutationFn: (version) => api.post('/api/client/websites/php', { domain: site.domain, version }),
+    onSuccess: (r) => { toast.success(r.message); qc.invalidateQueries({ queryKey: ['client', 'websites'] }); },
+    onError: (e) => toast.error(e.message, { duration: 10000 }),
+  });
+  if (versions.length < 2) return <Badge variant="outline" className="font-mono">PHP {site.php_version}</Badge>;
+  return (
+    <Select value={site.php_override || FOLLOW} onValueChange={(v) => change.mutate(v === FOLLOW ? '' : v)} disabled={change.isPending}>
+      <SelectTrigger className="h-8 w-[12rem] font-mono text-xs" aria-label={`PHP version for ${site.domain}`}>
+        {change.isPending ? <span className="flex items-center gap-2"><Loader2 className="h-3.5 w-3.5 animate-spin" />Switching…</span> : <SelectValue />}
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={FOLLOW} className="font-mono text-xs">PHP {accountPHP} · account default</SelectItem>
+        {versions.filter((v) => v !== accountPHP).map((v) => <SelectItem key={v} value={v} className="font-mono text-xs">PHP {v}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  );
+}
 
-  useEffect(() => {
-    fetchWebsites();
-  }, []);
+export default function ClientWebsitesPage({ onNavigateFiles }) {
+  const qc = useQueryClient();
+  const [adding, setAdding] = useState(false);
+  const [domain, setDomain] = useState('');
+  const [docrootSite, setDocrootSite] = useState(null);
+  const [docroot, setDocroot] = useState('');
+  const [deleting, setDeleting] = useState(null);
 
-  const handleCreateWebsite = async (e) => {
-    e.preventDefault();
-    try {
-      const res = await fetch('/api/client/websites', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          domain: newDomain.trim(),
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.message);
+  const sites = useQuery({ queryKey: ['client', 'websites'], queryFn: () => api.get('/api/client/websites').then((r) => r.data || []) });
+  const php = useQuery({ queryKey: ['client', 'php'], queryFn: () => api.get('/api/client/php/config').then((r) => r.data || {}) });
+  const versions = php.data?.available_versions || [];
+  const accountPHP = php.data?.active_version || '';
+  const refresh = () => qc.invalidateQueries({ queryKey: ['client'] });
 
-      if (showToast) showToast(json.message);
-      setIsAddOpen(false);
-      setNewDomain('');
-      fetchWebsites();
-    } catch (err) {
-      if (showToast) showToast(err.message, 'error');
-    }
-  };
-
-  const handleDeleteWebsite = async (domain) => {
-    if (!confirm(`Are you sure you want to delete website '${domain}'? This will remove its web server configuration and website files.`)) return;
-    try {
-      const res = await fetch('/api/client/websites/delete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ domain }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.message);
-
-      if (showToast) showToast(json.message);
-      fetchWebsites();
-    } catch (err) {
-      if (showToast) showToast(err.message, 'error');
-    }
-  };
-
-  const filtered = websites.filter(w => w.domain.toLowerCase().includes(search.toLowerCase()));
+  const create = useMutation({
+    mutationFn: () => api.post('/api/client/websites', { domain: domain.trim().toLowerCase() }),
+    onSuccess: (r) => { toast.success(r.message); setAdding(false); setDomain(''); refresh(); },
+    onError: (e) => toast.error(e.message),
+  });
+  const saveDocroot = useMutation({
+    mutationFn: () => api.post('/api/client/websites/docroot', { domain: docrootSite.domain, document_root: docroot.trim() }),
+    onSuccess: (r) => { toast.success(r.message); setDocrootSite(null); refresh(); },
+    onError: (e) => toast.error(e.message),
+  });
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-300">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-zinc-900/60 p-6 rounded-2xl border border-zinc-800 shadow-xl backdrop-blur-xl">
-        <div className="flex items-center gap-3">
-          <div className="w-12 h-12 rounded-xl bg-emerald-600/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-            <Globe className="w-6 h-6" />
-          </div>
-          <div>
-            <h1 className="text-xl font-bold text-white tracking-tight">Websites & Hosted Domains</h1>
-            <p className="text-zinc-400 text-xs mt-0.5">
-              Manage virtual hosts, PHP runtimes, and document root directories.
-            </p>
-          </div>
-        </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="Domains"
+        description="Your websites, where their files live and the PHP version each one runs."
+        actions={<Button onClick={() => setAdding(true)}><Plus />Add domain</Button>}
+      />
 
-        <Button
-          onClick={() => setIsAddOpen(true)}
-          className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs h-10 px-4 rounded-xl shadow-lg shadow-emerald-600/20 gap-1.5"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Add New Website</span>
-        </Button>
-      </div>
-
-      {/* Search Toolbar */}
-      <div className="flex items-center justify-between gap-4">
-        <div className="relative flex-1 max-w-sm">
-          <Search className="w-4 h-4 absolute left-3 top-3 text-zinc-500" />
-          <Input
-            placeholder="Filter domains..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="pl-9 bg-zinc-950 border-zinc-800 text-xs h-10 rounded-xl font-mono"
-          />
-        </div>
-        <Button onClick={fetchWebsites} variant="outline" size="sm" className="border-zinc-800 text-zinc-400 text-xs h-10 rounded-xl">
-          <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh</span>
-        </Button>
-      </div>
-
-      {/* Sites Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {filtered.length === 0 ? (
-          <div className="col-span-2 text-center py-12 text-zinc-500 text-xs bg-zinc-900/40 border border-zinc-800 rounded-2xl">
-            No hosted websites found. Click "Add New Website" to host your first domain!
-          </div>
-        ) : (
-          filtered.map((site) => (
-            <Card key={site.domain} className="bg-zinc-900/60 border-zinc-800/80 p-5 rounded-2xl backdrop-blur-xl hover:border-emerald-500/40 transition group">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-center text-emerald-400">
-                    <Globe className="w-5 h-5" />
+      {sites.isLoading ? (
+        <div className="space-y-2">{[0, 1].map((i) => <Skeleton key={i} className="h-20" />)}</div>
+      ) : !(sites.data || []).length ? (
+        <EmptyState icon={Globe} title="No domains yet" description="Add a domain or subdomain; it gets its own folder, DNS records and SSL." action={<Button size="sm" onClick={() => setAdding(true)}><Plus />Add domain</Button>} />
+      ) : (
+        <Card className="divide-y">
+          {sites.data.map((site) => (
+            <div key={site.domain} className="flex flex-col gap-3 p-4 md:flex-row md:items-center">
+              <div className="flex min-w-0 flex-1 items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border bg-muted/40"><Globe className="h-5 w-5 text-muted-foreground" /></div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <a href={`https://${site.domain}`} target="_blank" rel="noopener" className="truncate font-medium hover:underline">{site.domain}</a>
+                    {site.ssl_enabled
+                      ? <Badge variant="success" className="gap-1 px-1.5 py-0 text-[11px]"><Lock className="h-3 w-3" />SSL</Badge>
+                      : <Badge variant="muted" className="gap-1 px-1.5 py-0 text-[11px]"><LockOpen className="h-3 w-3" />No SSL</Badge>}
                   </div>
-                  <div>
-                    <a
-                      href={`http://${site.domain}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="font-bold text-white hover:text-emerald-400 transition text-sm flex items-center gap-1.5 font-mono"
-                    >
-                      <span>{site.domain}</span>
-                      <ExternalLink className="w-3 h-3 opacity-60 group-hover:opacity-100" />
-                    </a>
-                    <span className="text-[11px] text-zinc-400 flex items-center gap-1 mt-0.5">
-                      <Folder className="w-3 h-3 text-zinc-500" />
-                      <code className="text-[10px] text-zinc-400">{site.document_root}</code>
-                    </span>
-                  </div>
+                  <p className="flex items-center gap-0.5 font-mono text-xs text-muted-foreground"><span className="truncate">{site.document_root}</span><CopyButton value={site.document_root} label="Copy path" className="h-6 w-6" /></p>
                 </div>
-
-                <Button
-                  onClick={() => handleDeleteWebsite(site.domain)}
-                  variant="ghost"
-                  size="sm"
-                  className="text-zinc-500 hover:text-rose-400 p-1.5 h-auto rounded-lg"
-                  title="Delete Website"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </Button>
               </div>
-
-              <div className="mt-4 pt-3 border-t border-zinc-800/80 flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2">
-                  <Badge className="bg-blue-500/10 text-blue-400 border-blue-500/30 text-[10px] font-mono font-bold">
-                    PHP {site.php_version}
-                  </Badge>
-                  {site.ssl_enabled ? (
-                    <Badge className="bg-emerald-500/10 text-emerald-400 border-emerald-500/30 text-[10px] flex items-center gap-1">
-                      <Lock className="w-2.5 h-2.5" />
-                      <span>SSL Active</span>
-                    </Badge>
-                  ) : (
-                    <Badge className="bg-zinc-800 text-zinc-400 text-[10px]">
-                      No SSL
-                    </Badge>
-                  )}
-                </div>
-
-                {onNavigateFiles && (
-                  <Button
-                    onClick={() => onNavigateFiles(site.domain)}
-                    size="sm"
-                    variant="outline"
-                    className="border-zinc-800 text-zinc-300 hover:text-white text-xs h-7 px-2.5 rounded-lg gap-1"
-                  >
-                    <Folder className="w-3 h-3 text-amber-400" />
-                    <span>File Manager</span>
-                  </Button>
-                )}
+              <div className="flex flex-wrap items-center gap-2">
+                <PHPPicker site={site} versions={versions} accountPHP={accountPHP} />
+                <Button variant="outline" size="sm" onClick={() => onNavigateFiles?.(site.document_root)}><FolderOpen />Files</Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-8 w-8" aria-label="More"><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem asChild><a href={`https://${site.domain}`} target="_blank" rel="noopener"><ExternalLink />Open site</a></DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => { setDocrootSite(site); setDocroot(site.document_root); }}><Pencil />Change document root</DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setDeleting(site)}><Trash2 />Delete domain</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
-            </Card>
-          ))
-        )}
-      </div>
-
-      {/* Modal: Add Website */}
-      <Dialog open={isAddOpen} onOpenChange={setIsAddOpen}>
-        <DialogContent className="bg-[#0f1015] border-zinc-800 text-white max-w-md rounded-2xl p-6 shadow-2xl">
-          <DialogHeader>
-            <DialogTitle className="text-lg font-bold flex items-center gap-2 text-white">
-              <Plus className="w-5 h-5 text-emerald-400" />
-              <span>Add New Website / Domain</span>
-            </DialogTitle>
-          </DialogHeader>
-
-          <form onSubmit={handleCreateWebsite} className="space-y-4 mt-2">
-            <div>
-              <label className="text-xs font-semibold text-zinc-300 block mb-1">Domain Name</label>
-              <Input
-                value={newDomain}
-                onChange={(e) => setNewDomain(e.target.value)}
-                placeholder="e.g. clientdomain.com or blog.mywebsite.com"
-                className="bg-zinc-950 border-zinc-800 text-xs rounded-xl font-mono h-10"
-                required
-              />
             </div>
+          ))}
+        </Card>
+      )}
+      {versions.length > 1 && (
+        <p className="text-xs text-muted-foreground">Sites on "account default" follow the version set on the PHP settings page; picking a version pins that site only. Switching takes effect without downtime.</p>
+      )}
 
-            <p className="text-[11px] text-zinc-500">
-              The site runs on your account's PHP version — change it from the PHP page.
-            </p>
-
-            <DialogFooter className="pt-2">
-              <Button type="button" variant="ghost" onClick={() => setIsAddOpen(false)} className="rounded-xl text-xs">
-                Cancel
-              </Button>
-              <Button type="submit" className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-5 rounded-xl shadow-lg shadow-emerald-600/20">
-                Provision Domain
-              </Button>
+      <Dialog open={adding} onOpenChange={setAdding}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Add a domain</DialogTitle>
+            <DialogDescription>Point the domain's DNS at this server, then add it here. It starts on your account's PHP version.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={(e) => { e.preventDefault(); create.mutate(); }} className="space-y-2">
+            <Label htmlFor="new-domain">Domain or subdomain</Label>
+            <Input id="new-domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="example.com or blog.example.com" className="font-mono" autoFocus required />
+            <DialogFooter className="pt-3">
+              <Button type="button" variant="outline" onClick={() => setAdding(false)}>Cancel</Button>
+              <Button type="submit" disabled={create.isPending || !domain.trim()}>{create.isPending && <Loader2 className="animate-spin" />}Add domain</Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
+
+      <Dialog open={!!docrootSite} onOpenChange={(o) => !o && setDocrootSite(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Document root · {docrootSite?.domain}</DialogTitle>
+            <DialogDescription>The folder the site serves files from, inside your home folder (for example a Laravel app's public folder).</DialogDescription>
+          </DialogHeader>
+          <Input value={docroot} onChange={(e) => setDocroot(e.target.value)} className="font-mono text-xs" />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDocrootSite(null)}>Cancel</Button>
+            <Button onClick={() => saveDocroot.mutate()} disabled={saveDocroot.isPending || !docroot.trim()}>{saveDocroot.isPending && <Loader2 className="animate-spin" />}Save</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={!!deleting}
+        onOpenChange={(v) => !v && setDeleting(null)}
+        title={`Delete ${deleting?.domain}?`}
+        description="Its web server configuration and files are removed. Make sure you have a backup."
+        confirmText={deleting?.domain}
+        actionLabel="Delete domain"
+        onConfirm={async () => {
+          try { const r = await api.post('/api/client/websites/delete', { domain: deleting.domain }); toast.success(r.message); refresh(); } catch (e) { toast.error(e.message); }
+          setDeleting(null);
+        }}
+      />
     </div>
   );
 }

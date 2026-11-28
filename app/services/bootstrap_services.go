@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"os"
 	"time"
+
+	"goravel/app/paths"
 )
 
 // BootstrapPanelServices provisions everything the panel normally repairs lazily in
@@ -54,6 +56,13 @@ func BootstrapPanelServices() error {
 		}},
 		{"php cli default", func() error {
 			NewPHPManagerService().EnsureCLIDefault()
+			return nil
+		}},
+		{"panel tools php", func() error {
+			PatchRoundcubeForNewPHP()
+			if v := paths.PanelToolsPHPVersion(); paths.PinnedToolsPHPVersion() != v {
+				_ = os.WriteFile(paths.PHPToolsConf, []byte(v+"\n"), 0644)
+			}
 			return nil
 		}},
 		{"ssh jail", func() error {
@@ -126,6 +135,17 @@ func RepairOnBoot() {
 		{"panel file permissions", HardenPanelFilePermissions},
 		{"php cli default", func() { NewPHPManagerService().EnsureCLIDefault() }},
 		{"account php cli", SyncAccountCLIVersions},
+		// Re-applies the Roundcube PHP 8.5 patch after package updates and keeps the tools
+		// on a PHP version that runs them.
+		{"panel tools php", func() {
+			st := EnsurePanelToolsPHP(func(l string) { log.Printf("[AKpanel] %s", l) })
+			if st.Message != "" {
+				log.Printf("⚠️ [AKpanel] boot repair: %s", st.Message)
+			}
+		}},
+		// Migrates servers off the frozen ondrej PPA and picks up new sury releases daily.
+		{"php repository watch", func() { NewPHPManagerService().WatchPHPRepository() }},
+		{"backup scheduler", StartBackupScheduler},
 		{"postfix identity", func() { GetMailAuthService().EnsureMailIdentity() }},
 		{"dkim key repair", func() {
 			if repaired := NewDNSService().RepairDKIMKeys(); len(repaired) > 0 {

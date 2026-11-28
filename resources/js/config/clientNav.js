@@ -20,7 +20,8 @@ export const clientNav = [
     label: 'Data',
     items: [
       { title: 'Databases', url: '/databases', icon: Database },
-      { title: 'File manager', url: '/files', icon: FolderTree },
+      // Opens in its own browser tab: the file manager is a full-screen workspace.
+      { title: 'File manager', url: '/filemanager/standalone', icon: FolderTree, newTab: true },
       { title: 'FTP accounts', url: '/ftp', icon: Server },
       { title: 'Backups', url: '/backups', icon: Archive },
     ],

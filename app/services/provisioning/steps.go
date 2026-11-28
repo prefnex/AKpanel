@@ -256,8 +256,11 @@ func (s *IssueSSLStep) Execute(ctx context.Context, plan *ProvisionPlan) error {
 	if !plan.CreateSSL || s.acmeService == nil {
 		return nil
 	}
-	_, err := s.acmeService.IssueSSL(plan.Domain, "", plan.RootPath)
-	return err
+	if _, err := s.acmeService.IssueSSL(plan.Domain, "", ""); err != nil {
+		return err
+	}
+	_ = services.GetWebStack().RefreshDomainAndServices(plan.Domain)
+	return nil
 }
 
 func (s *IssueSSLStep) Rollback(ctx context.Context, plan *ProvisionPlan) error {

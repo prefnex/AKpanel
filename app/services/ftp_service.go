@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -91,9 +92,14 @@ func (f *FTPService) ensureConfiguredLocked() error {
 	set("PAMAuthentication", "no")
 	set("UnixAuthentication", "no")
 
+	// The cert is read from the compiled-in default (/etc/ssl/private/pure-ftpd.pem).
+	// Debian's pure-ftpd-wrapper has no CertFile directive and refuses to start when the
+	// fragment exists, which takes FTP down completely.
 	if err := f.ensureFTPTLSCertLocked(); err == nil {
 		set("TLS", "1")
-		set("CertFile", pureFTPdTLSCert)
+	}
+	if err := os.Remove(filepath.Join(pureFTPdConfDir, "CertFile")); err == nil {
+		changed = true
 	}
 
 	for _, name := range []string{"65unix", "66pam", "70pam", "71pam"} {
@@ -318,10 +324,10 @@ func (f *FTPService) EnsurePrimaryAccount(username string) error {
 		return nil
 	}
 
-	// A placeholder password is replaced immediately by SetPrimaryPassword in the
-	// same provisioning step. The account has to exist so mkdb produces a pdb the
-	// wrapper will accept on restart.
-	placeholder := "akpanel-" + username
+	// A random placeholder is replaced by SetPrimaryPassword in the same provisioning
+	// step. The account has to exist so mkdb produces a pdb the wrapper accepts; a
+	// guessable placeholder would stay usable if that later step failed.
+	placeholder := randomAlnum(32)
 	passIn := placeholder + "\n" + placeholder + "\n"
 	add := exec.Command("pure-pw", "useradd", username, "-u", username, "-d", home, "-m")
 	add.Stdin = strings.NewReader(passIn)
@@ -334,19 +340,25 @@ func (f *FTPService) EnsurePrimaryAccount(username string) error {
 	return nil
 }
 
-func (f *FTPService) CreateSubAccount(fullUser, password, linuxUser, homeDir string) error {
+// CreateSubAccount registers a virtual FTP user mapped to linuxUser, chrooted in homeDir.
+// The caller creates homeDir as the tenant so the sub-account can write to it.
+// quotaMB > 0 caps the space the sub-account can fill (pure-ftpd virtual quota).
+func (f *FTPService) CreateSubAccount(fullUser, password, linuxUser, homeDir string, quotaMB int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	if err := f.ensureConfiguredLocked(); err != nil {
 		return err
 	}
-	_ = os.MkdirAll(homeDir, 0755)
 
 	// The password is fed through stdin, never interpolated into a shell command: a
 	// password containing a quote would otherwise break the command or inject into it.
 	passIn := password + "\n" + password + "\n"
-	add := exec.Command("pure-pw", "useradd", fullUser, "-u", linuxUser, "-d", homeDir, "-m")
+	args := []string{"useradd", fullUser, "-u", linuxUser, "-d", homeDir}
+	if quotaMB > 0 {
+		args = append(args, "-N", strconv.Itoa(quotaMB))
+	}
+	add := exec.Command("pure-pw", append(args, "-m")...)
 	add.Stdin = strings.NewReader(passIn)
 	if out, err := add.CombinedOutput(); err != nil {
 		upd := exec.Command("pure-pw", "passwd", fullUser, "-m")

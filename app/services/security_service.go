@@ -68,8 +68,9 @@ func (s *SecurityService) IssueSSL(domain, email string) (*SSLStatus, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The vhost may still point at the fallback certificate: re-render it.
-	_ = GetWebStack().RefreshDomain(domain)
+	// The vhosts may still point at the fallback certificate: re-render the site and its
+	// service subdomains.
+	_ = GetWebStack().RefreshDomainAndServices(domain)
 	return res, nil
 }
 
@@ -87,7 +88,7 @@ func (s *SecurityService) InstallCustomCertificate(domain, certContent, keyConte
 	if err := s.acmeService.InstallCustomCertificate(domain, certContent, keyContent, caBundle); err != nil {
 		return err
 	}
-	return GetWebStack().RefreshDomain(domain)
+	return GetWebStack().RefreshDomainAndServices(domain)
 }
 
 func (s *SecurityService) RenewAll() (string, error) {

@@ -34,6 +34,13 @@ type HostingPackage struct {
 	DefaultWebEngine  string `json:"default_web_engine"` // nginx, apache, nginx+apache, varnish+nginx+apache
 	DefaultPHPVersion string `json:"default_php_version"`// 8.1, 8.2, 8.3
 	ShellAccess       bool   `json:"shell_access"`
+	// Backups: BackupAccess lets the account see, download and restore its backups;
+	// BackupSelf also lets it create and run its own backup jobs.
+	BackupAccess  bool `json:"backup_access"`
+	BackupSelf    bool `json:"backup_self"`
+	BackupHourly  bool `json:"backup_hourly"`   // hourly schedules for its own jobs
+	BackupMaxJobs int  `json:"backup_max_jobs"` // 0 = 3
+	BackupMaxKeep int  `json:"backup_max_keep"` // archives kept per own job; 0 = 7
 	UsersCount        int    `json:"users_count"`
 	CreatedAt         string `json:"created_at"`
 }
@@ -91,6 +98,7 @@ func (s *PackagesService) initDefaultPackages() {
 				DefaultWebEngine:  "nginx",
 				DefaultPHPVersion: "8.2",
 				ShellAccess:       false,
+				BackupAccess:      true,
 				CreatedAt:         time.Now().Format("2006-01-02"),
 			},
 			{
@@ -118,6 +126,8 @@ func (s *PackagesService) initDefaultPackages() {
 				DefaultWebEngine:  "hybrid",
 				DefaultPHPVersion: "8.2",
 				ShellAccess:       true,
+				BackupAccess:      true,
+				BackupSelf:        true,
 				CreatedAt:         time.Now().Format("2006-01-02"),
 			},
 			{
@@ -145,6 +155,8 @@ func (s *PackagesService) initDefaultPackages() {
 				DefaultWebEngine:  "varnish_hybrid",
 				DefaultPHPVersion: "8.3",
 				ShellAccess:       true,
+				BackupAccess:      true,
+				BackupSelf:        true,
 				CreatedAt:         time.Now().Format("2006-01-02"),
 			},
 			{
@@ -172,6 +184,8 @@ func (s *PackagesService) initDefaultPackages() {
 				DefaultWebEngine:  "nginx",
 				DefaultPHPVersion: "8.2",
 				ShellAccess:       true,
+				BackupAccess:      true,
+				BackupSelf:        true,
 				CreatedAt:         time.Now().Format("2006-01-02"),
 			},
 		}
@@ -190,8 +204,17 @@ func (s *PackagesService) readPackages() ([]HostingPackage, error) {
 	if err := json.Unmarshal(content, &list); err != nil {
 		return nil, err
 	}
+	// Packages saved before the backup permissions existed: every account could run its
+	// own backups then, so keep that instead of silently taking backups away.
+	var raw []map[string]json.RawMessage
+	_ = json.Unmarshal(content, &raw)
 	for i := range list {
 		NormalizePackagePHPLimits(&list[i])
+		if i < len(raw) {
+			if _, ok := raw[i]["backup_access"]; !ok {
+				list[i].BackupAccess, list[i].BackupSelf = true, true
+			}
+		}
 	}
 	return list, nil
 }

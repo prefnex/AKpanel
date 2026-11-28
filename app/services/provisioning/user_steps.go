@@ -521,6 +521,8 @@ func (s *RegenerateVhostsStep) Execute(ctx context.Context, plan *UserProvisionP
 		PHPVersion: plan.PHPVersion, SiteType: "php", PHPSocket: sock, SkipOwnershipFix: true,
 		OwnerUsername: plan.Username,
 	})
+	// Service subdomains (cpanel. webmail. …) were rendered before the certificate existed.
+	_ = services.GetWebStack().RefreshDomainAndServices(plan.MainDomain)
 	progressLog(plan, s.Name(), 78, "Vhosts regenerated with SSL paths")
 	return nil
 }

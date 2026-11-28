@@ -25,6 +25,8 @@ type Website struct {
 	VhostTemplates string `gorm:"column:vhost_templates" json:"vhost_templates_raw"`
 	TemplateID     string `gorm:"column:template_id;default:'laravel'" json:"template_id"`
 	PHPVersion     string `gorm:"column:php_version" json:"php_version"`
+	// PHPOverride is the site's own PHP version; "" follows the account version.
+	PHPOverride string `gorm:"column:php_override" json:"php_override"`
 	SiteType       string `gorm:"column:site_type" json:"site_type"`
 	ProxyPort      int    `gorm:"column:proxy_port" json:"proxy_port"`
 	ProxyHost      string `gorm:"column:proxy_host" json:"proxy_host"`

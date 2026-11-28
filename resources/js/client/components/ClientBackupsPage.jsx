@@ -1,123 +1,171 @@
-import React, { useState } from 'react';
-import { 
-  Archive, 
-  Download, 
-  Sparkles, 
-  ShieldCheck, 
-  Clock, 
-  HardDrive, 
-  Database, 
-  Folder 
-} from 'lucide-react';
-import { Card } from '../../components/ui/card';
-import { Button } from '../../components/ui/button';
-import { Badge } from '../../components/ui/badge';
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import { ArchiveRestore, CalendarClock, Lock, MoreHorizontal, Pencil, Play, Plus, Trash2, Zap } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import PageHeader from '@/components/app/PageHeader';
+import EmptyState from '@/components/app/EmptyState';
+import ConfirmDialog from '@/components/app/ConfirmDialog';
+import { api } from '@/lib/api';
+import {
+  ArchiveList, BackupJobDialog, ContentsBadges, RestoreDialog, RunDialog, RunList, RunStatusBadge,
+  describeSchedule, formatWhen, useRunAction,
+} from '@/components/backups/BackupShared';
 
-export default function ClientBackupsPage({ showToast, stats }) {
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [latestArchive, setLatestArchive] = useState(null);
+export default function ClientBackupsPage({ stats }) {
+  const qc = useQueryClient();
+  const [editing, setEditing] = useState(null);
+  const [restoring, setRestoring] = useState(null);
+  const [confirm, setConfirm] = useState(null);
+  const run = useRunAction();
 
-  const handleGenerateBackup = async () => {
-    setIsGenerating(true);
-    try {
-      const res = await fetch('/api/client/backups/generate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.message);
+  const q = useQuery({ queryKey: ['client', 'backups'], queryFn: () => api.get('/api/client/backups'), refetchInterval: 15000 });
+  const d = q.data || {};
+  const perm = d.permissions || {};
+  const jobs = d.jobs || [];
+  const refresh = () => qc.invalidateQueries({ queryKey: ['client', 'backups'] });
+  const save = useMutation({
+    mutationFn: (job) => api.post('/api/client/backups/jobs', job),
+    onSuccess: (r) => { toast.success(r.message); setEditing(null); refresh(); },
+    onError: (e) => toast.error(e.message),
+  });
+  const toggle = useMutation({
+    mutationFn: (job) => api.post('/api/client/backups/jobs', { ...job, enabled: !job.enabled }),
+    onSuccess: refresh,
+    onError: (e) => toast.error(e.message),
+  });
 
-      if (showToast) showToast(json.message);
-      setLatestArchive(json.file_name);
-    } catch (err) {
-      if (showToast) showToast(err.message, 'error');
-    } finally {
-      setIsGenerating(false);
-    }
-  };
+  if (q.isLoading) return <div className="space-y-4"><Skeleton className="h-16" /><Skeleton className="h-64" /></div>;
 
+  if (!perm.access) {
+    return (
+      <div className="space-y-6">
+        <PageHeader title="Backups" description="Copies of your files, databases and mail." />
+        <EmptyState icon={Lock} title="Backups are not part of your plan" description="Your host keeps server backups, but your plan does not include downloading or restoring them yourself. Contact your host to upgrade." />
+      </div>
+    );
+  }
+
+  const canOwn = perm.self_jobs;
   return (
-    <div className="space-y-6 animate-in fade-in duration-300">
-      {/* Header */}
-      <div className="bg-zinc-900/60 p-6 rounded-2xl border border-zinc-800 shadow-xl backdrop-blur-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-12 h-12 rounded-xl bg-rose-600/20 border border-rose-500/30 flex items-center justify-center text-rose-400">
-            <Archive className="w-6 h-6" />
-          </div>
-          <div>
-            <h1 className="text-xl font-bold text-white tracking-tight">Account Backups & Restore</h1>
-            <p className="text-zinc-400 text-xs mt-0.5">
-              Full cPanel-compatible archive generator (Web files + MySQL database dumps).
-            </p>
-          </div>
-        </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="Backups"
+        description="Each backup is one archive with everything you choose — files, databases, mail and settings. Download it any time or restore just the part you need."
+        actions={canOwn && (
+          <>
+            <Button variant="outline" onClick={() => run.start(api.post('/api/client/backups/generate', {}), 'Backup started')}><Zap />Back up now</Button>
+            <Button onClick={() => setEditing('new')} disabled={jobs.length >= perm.max_jobs}><Plus />Schedule a backup</Button>
+          </>
+        )}
+      />
 
-        <Button
-          onClick={handleGenerateBackup}
-          disabled={isGenerating}
-          className="bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs h-10 px-5 rounded-xl shadow-lg shadow-rose-600/20 gap-1.5"
-        >
-          <Sparkles className={`w-4 h-4 ${isGenerating ? 'animate-spin' : ''}`} />
-          <span>{isGenerating ? 'Archiving Account...' : 'Generate Full Backup (.tar.gz)'}</span>
-        </Button>
-      </div>
-
-      {/* Backup Details Card */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <Card className="bg-zinc-900/60 border-zinc-800/80 p-5 rounded-2xl backdrop-blur-xl">
-          <div className="w-10 h-10 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-center text-emerald-400 mb-3">
-            <Folder className="w-5 h-5" />
-          </div>
-          <span className="text-xs font-bold text-white block">Website Public Files</span>
-          <p className="text-[11px] text-zinc-400 mt-1 leading-relaxed">
-            All virtual host directories, PHP scripts, WordPress installations, and uploads in <code>/var/www/sites/{stats?.username}</code>.
-          </p>
-        </Card>
-
-        <Card className="bg-zinc-900/60 border-zinc-800/80 p-5 rounded-2xl backdrop-blur-xl">
-          <div className="w-10 h-10 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-center text-blue-400 mb-3">
-            <Database className="w-5 h-5" />
-          </div>
-          <span className="text-xs font-bold text-white block">MySQL Databases Dumps</span>
-          <p className="text-[11px] text-zinc-400 mt-1 leading-relaxed">
-            Automatic SQL dumps of all databases belonging to your account prefix (<code>{stats?.username}_*</code>).
-          </p>
-        </Card>
-
-        <Card className="bg-zinc-900/60 border-zinc-800/80 p-5 rounded-2xl backdrop-blur-xl">
-          <div className="w-10 h-10 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-center text-amber-400 mb-3">
-            <ShieldCheck className="w-5 h-5" />
-          </div>
-          <span className="text-xs font-bold text-white block">DNS & Mail Records</span>
-          <p className="text-[11px] text-zinc-400 mt-1 leading-relaxed">
-            Authoritative BIND zone files, SPF, and DKIM signature configuration keys.
-          </p>
-        </Card>
-      </div>
-
-      {latestArchive && (
-        <Card className="bg-emerald-950/20 border-emerald-500/40 p-5 rounded-2xl flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-600/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-              <Archive className="w-5 h-5" />
-            </div>
-            <div>
-              <span className="text-xs font-bold text-white font-mono">{latestArchive}</span>
-              <p className="text-[11px] text-emerald-400 mt-0.5">Archive compiled successfully and ready for download.</p>
-            </div>
-          </div>
-
-          <Button
-            onClick={() => {
-              if (showToast) showToast('Backup download started!');
-            }}
-            className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs h-9 px-4 rounded-xl gap-1.5"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Download Backup</span>
-          </Button>
+      {canOwn && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Your backup schedules</CardTitle>
+            <CardDescription>{jobs.length} of {perm.max_jobs} used · keeps up to {perm.max_keep} copies each{perm.hourly ? ' · hourly allowed' : ''}</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {!jobs.length ? (
+              <EmptyState icon={CalendarClock} title="No schedules yet" description="For example: files and databases every night, kept for a week." action={<Button size="sm" onClick={() => setEditing('new')}><Plus />Schedule a backup</Button>} />
+            ) : (
+              <div className="divide-y rounded-lg border">
+                {jobs.map((j) => (
+                  <div key={j.id} className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium">{j.name}</span>
+                        {!j.enabled && <Badge variant="muted">Paused</Badge>}
+                        {j.last_status && j.last_status !== 'queued' && <RunStatusBadge status={j.last_status} />}
+                      </div>
+                      <ContentsBadges contents={j.contents} />
+                      <p className="text-xs text-muted-foreground">
+                        {describeSchedule(j.schedule)} · keeps {j.retention}{j.next_run_at ? ` · next ${formatWhen(j.next_run_at)}` : ''}{j.last_run_at ? ` · last ${formatWhen(j.last_run_at)}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Switch checked={j.enabled} onCheckedChange={() => toggle.mutate(j)} aria-label="Enabled" />
+                      <Button size="sm" variant="outline" onClick={() => run.start(api.post('/api/client/backups/jobs/run', { id: j.id }), 'Backup started')}><Play />Run</Button>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-8 w-8" aria-label="More"><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem onSelect={() => setEditing(j)}><Pencil />Edit</DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setConfirm({ kind: 'job', item: j })}><Trash2 />Delete</DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
         </Card>
       )}
+
+      <div className="grid gap-4 xl:grid-cols-[1fr_22rem]">
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base"><ArchiveRestore className="h-4 w-4" />Available backups</CardTitle>
+            <CardDescription>Made by your schedules and by your host. Restoring only touches what you select.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <ArchiveList
+              archives={d.archives || []}
+              destinations={d.destination_labels || d.destinations || []}
+              downloadUrl={(a) => `/api/client/backups/download?id=${a.id}`}
+              onRestore={setRestoring}
+              onDelete={(a) => setConfirm({ kind: 'archive', item: a })}
+              canDelete={(a) => a.owner === stats?.username || jobs.some((j) => j.id === a.job_id)}
+            />
+          </CardContent>
+        </Card>
+        <Card className="h-fit">
+          <CardHeader className="pb-3"><CardTitle className="text-base">Recent activity</CardTitle></CardHeader>
+          <CardContent><RunList runs={d.runs || []} onOpen={run.setRunId} empty="No backups or restores yet." /></CardContent>
+        </Card>
+      </div>
+
+      <BackupJobDialog
+        open={!!editing}
+        job={editing && editing !== 'new' ? editing : null}
+        onOpenChange={(o) => !o && setEditing(null)}
+        onSave={(job) => save.mutate(job)}
+        saving={save.isPending}
+        mode="client"
+        permissions={perm}
+        destinations={d.destinations || []}
+        databases={d.databases || []}
+      />
+      <RestoreDialog
+        archive={restoring}
+        onOpenChange={(o) => !o && setRestoring(null)}
+        onRestore={(req) => { setRestoring(null); run.start(api.post('/api/client/backups/restore', req), 'Restore started'); }}
+      />
+      <RunDialog runId={run.runId} endpoint="/api/client/backups/run" onClose={() => run.setRunId(null)} onDone={refresh} />
+      <ConfirmDialog
+        open={!!confirm}
+        onOpenChange={(v) => !v && setConfirm(null)}
+        title={confirm?.kind === 'job' ? `Delete "${confirm.item.name}"?` : 'Delete this backup?'}
+        description={confirm?.kind === 'job' ? 'The schedule stops. Backups it already made are kept.' : 'Every stored copy of this backup is deleted.'}
+        actionLabel="Delete"
+        onConfirm={async () => {
+          const { kind, item } = confirm;
+          try {
+            const r = await api.post(kind === 'job' ? '/api/client/backups/jobs/delete' : '/api/client/backups/archives/delete', { id: item.id });
+            toast.success(r.message); refresh();
+          } catch (e) { toast.error(e.message); }
+          setConfirm(null);
+        }}
+      />
     </div>
   );
 }

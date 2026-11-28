@@ -94,9 +94,315 @@ case "$ARCH" in
     *) PKG_ARCH="amd64" ;;
 esac
 
-OS_ID=$(. /etc/os-release 2>/dev/null; echo "${ID:-ubuntu}")
-UBUNTU_CODENAME=$(. /etc/os-release 2>/dev/null; echo "${VERSION_CODENAME:-}")
-[ -z "$UBUNTU_CODENAME" ] && UBUNTU_CODENAME=$(lsb_release -sc 2>/dev/null || echo "noble")
+# >>> akpanel-php-repo ---------------------------------------------------------
+# OS detection and the PHP package source. Kept self-contained between these markers so
+# tests/installer/php_repo_test.sh can exercise it inside clean Ubuntu/Debian containers.
+#
+# Every PHP branch comes from packages.sury.org/php (Ondřej Surý), which publishes the same
+# versions for Ubuntu LTS and Debian stable. The Launchpad PPA (ppa:ondrej/php) is frozen
+# and has no Ubuntu 26.04 builds, so it is migrated away from. Support is decided by what
+# the repository's Packages index really lists for this codename + architecture.
+
+AKPANEL_SURY_BASE="${AKPANEL_SURY_BASE:-https://packages.sury.org/php}"
+AKPANEL_PHP_LIST=/etc/apt/sources.list.d/akpanel-php.list
+AKPANEL_PHP_KEY=/etc/apt/keyrings/akpanel-php.gpg
+# Branches the panel manages (newest first). The repo may carry older ones too.
+AKPANEL_PHP_KNOWN="8.6 8.5 8.4 8.3 8.2 8.1 8.0 7.4"
+AKPANEL_PHP_PRIMARY_DEFAULT="8.3"
+PHP_VERSIONS_STATE=/etc/akpanel/.install_php_versions
+PHP_SOURCE_STATE=/etc/akpanel/.install_php_source
+PHP_PENDING_FILE=/etc/akpanel/php_pending.json
+PHP_REPO_SOURCE="distro"
+
+# detect_os sets OS_ID, OS_FAMILY (ubuntu|debian|""), OS_CODENAME (the codename Ubuntu or
+# Debian repositories are keyed by — derivatives map to their base), OS_VERSION, OS_NAME.
+detect_os() {
+    local file="${1:-/etc/os-release}" line k v
+    local ID="" ID_LIKE="" VERSION_ID="" VERSION_CODENAME="" UBUNTU_CODENAME="" DEBIAN_CODENAME="" PRETTY_NAME=""
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in *=*) ;; *) continue ;; esac
+        k="${line%%=*}"; v="${line#*=}"
+        v="${v%\"}"; v="${v#\"}"; v="${v%\'}"; v="${v#\'}"
+        case "$k" in
+            ID) ID="$v" ;; ID_LIKE) ID_LIKE="$v" ;; VERSION_ID) VERSION_ID="$v" ;;
+            VERSION_CODENAME) VERSION_CODENAME="$v" ;; UBUNTU_CODENAME) UBUNTU_CODENAME="$v" ;;
+            DEBIAN_CODENAME) DEBIAN_CODENAME="$v" ;; PRETTY_NAME) PRETTY_NAME="$v" ;;
+        esac
+    done < <(cat "$file" 2>/dev/null)
+    OS_ID="$ID"; OS_VERSION="$VERSION_ID"; OS_NAME="${PRETTY_NAME:-$ID $VERSION_ID}"
+    OS_FAMILY=""; OS_CODENAME=""
+    if [ "$ID" = "ubuntu" ] || { [[ " $ID_LIKE " == *" ubuntu "* ]] && [ -n "$UBUNTU_CODENAME" ]; }; then
+        OS_FAMILY="ubuntu"; OS_CODENAME="${UBUNTU_CODENAME:-$VERSION_CODENAME}"
+    elif [ "$ID" = "debian" ] || [[ " $ID_LIKE " == *" debian "* ]]; then
+        OS_FAMILY="debian"; OS_CODENAME="${DEBIAN_CODENAME:-$VERSION_CODENAME}"
+    fi
+}
+
+deb_arch() {
+    dpkg --print-architecture 2>/dev/null || case "$(uname -m)" in
+        x86_64|amd64) echo amd64 ;; aarch64|arm64) echo arm64 ;; armv7l) echo armhf ;; *) uname -m ;;
+    esac
+}
+
+# apt_pkg_available PKG — true when apt has an install candidate for PKG.
+apt_pkg_available() {
+    local cand
+    cand=$(apt-cache policy "$1" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')
+    [ -n "$cand" ] && [ "$cand" != "(none)" ]
+}
+
+# distro_php_version — the branch the OS archive ships (apt index first, then a table of
+# known releases for when the index has not been fetched yet).
+distro_php_version() {
+    local v
+    v=$(apt-cache depends php-fpm 2>/dev/null | grep -o 'php[0-9]*\.[0-9]*-fpm' | head -1 | sed 's/^php//; s/-fpm$//')
+    if [ -z "$v" ]; then
+        case "$OS_CODENAME" in
+            focal|bullseye) v=7.4 ;; jammy) v=8.1 ;; bookworm) v=8.2 ;; noble) v=8.3 ;;
+            oracular|plucky|questing|trixie|forky) v=8.4 ;; resolute) v=8.5 ;;
+        esac
+    fi
+    echo "$v"
+}
+
+# probe_php_repo sets SURY_VERSIONS (known branches sury publishes for this release, newest
+# first) and SURY_STATE: ok | unsupported (nothing published) | offline (could not ask).
+probe_php_repo() {
+    SURY_VERSIONS=""; SURY_STATE="unsupported"
+    [ -z "$OS_FAMILY" ] || [ -z "$OS_CODENAME" ] && return 0
+    local tmp code found v
+    tmp=$(mktemp)
+    code=$(curl -sS -L --max-time 60 -o "$tmp" -w '%{http_code}' \
+        "${AKPANEL_SURY_BASE}/dists/${OS_CODENAME}/main/binary-$(deb_arch)/Packages.gz" 2>/dev/null)
+    case "$code" in
+        200)
+            found=$(gzip -dc "$tmp" 2>/dev/null | sed -n 's/^Package: php\([0-9]*\.[0-9]*\)-fpm$/\1/p' | sort -u)
+            for v in $AKPANEL_PHP_KNOWN; do
+                echo "$found" | grep -qx "$v" && SURY_VERSIONS="$SURY_VERSIONS $v"
+            done
+            SURY_VERSIONS=$(echo "$SURY_VERSIONS" | xargs)
+            [ -n "$SURY_VERSIONS" ] && SURY_STATE="ok"
+            ;;
+        404) SURY_STATE="unsupported" ;;
+        *) SURY_STATE="offline" ;;
+    esac
+    rm -f "$tmp"
+    echo "PHP repo probe: ${OS_NAME} (${OS_FAMILY}/${OS_CODENAME}/$(deb_arch)) -> ${SURY_STATE} [${SURY_VERSIONS}]" >> "${LOG_FILE:-/dev/null}"
+}
+
+php_version_in() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }
+
+# choose_php_versions PRIMARY "EXTRAS" — validates against what this release can get and
+# sets AKPANEL_PHP_VERSIONS (primary first). Prints notes for skipped versions.
+choose_php_versions() {
+    local primary="$1" extras="$2" v
+    if [ "$SURY_STATE" != "ok" ]; then
+        AKPANEL_PHP_VERSIONS="$(distro_php_version)"
+        [ -z "$AKPANEL_PHP_VERSIONS" ] && AKPANEL_PHP_VERSIONS="$AKPANEL_PHP_PRIMARY_DEFAULT"
+        return 0
+    fi
+    primary=$(echo "$primary" | tr -cd '0-9.')
+    if [ -z "$primary" ]; then
+        primary="$AKPANEL_PHP_PRIMARY_DEFAULT"
+    fi
+    if ! php_version_in "$primary" "$SURY_VERSIONS"; then
+        echo "  PHP ${primary} is not available here; using ${AKPANEL_PHP_PRIMARY_DEFAULT}."
+        primary="$AKPANEL_PHP_PRIMARY_DEFAULT"
+        php_version_in "$primary" "$SURY_VERSIONS" || primary=$(echo "$SURY_VERSIONS" | awk '{print $1}')
+    fi
+    AKPANEL_PHP_VERSIONS="$primary"
+    for v in $(echo "$extras" | tr ',' ' '); do
+        v=$(echo "$v" | tr -cd '0-9.')
+        [ -z "$v" ] && continue
+        if ! php_version_in "$v" "$SURY_VERSIONS"; then
+            echo "  PHP ${v} is not available here, skipped."
+            continue
+        fi
+        php_version_in "$v" "$AKPANEL_PHP_VERSIONS" || AKPANEL_PHP_VERSIONS="$AKPANEL_PHP_VERSIONS $v"
+    done
+}
+
+# remove_legacy_php_repos drops PHP repository entries that are not ours: the frozen
+# Launchpad PPA (add-apt-repository files, older AKpanel installers) and hand-made sury
+# entries, whose suite or key may be wrong and would break `apt-get update`.
+remove_legacy_php_repos() {
+    local f name
+    for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+        [ -f "$f" ] || continue
+        [ "$f" = "$AKPANEL_PHP_LIST" ] && continue
+        name=$(basename "$f" | tr '[:upper:]' '[:lower:]')
+        if { [[ "$name" == *ondrej* || "$name" == *sury* ]] && [[ "$name" == *php* ]]; } \
+            || grep -qE 'ppa\.launchpad(content)?\.net/ondrej/php|packages\.sury\.org/php' "$f" 2>/dev/null; then
+            rm -f "$f"
+            echo "PHP repo: removed old entry $f" >> "${LOG_FILE:-/dev/null}"
+        fi
+    done
+    if [ -f /etc/apt/sources.list ] && grep -qE '^[[:space:]]*deb.*(ppa\.launchpad(content)?\.net/ondrej/php|packages\.sury\.org/php)' /etc/apt/sources.list; then
+        sed -i -E 's@^([[:space:]]*deb.*(ppa\.launchpad(content)?\.net/ondrej/php|packages\.sury\.org/php).*)$@# disabled by AKpanel: \1@' /etc/apt/sources.list
+        echo "PHP repo: disabled old lines in /etc/apt/sources.list" >> "${LOG_FILE:-/dev/null}"
+    fi
+    rm -f /etc/apt/keyrings/akpanel-php.asc /etc/apt/trusted.gpg.d/ondrej* 2>/dev/null
+    return 0
+}
+
+# setup_php_repository adds packages.sury.org for this release when it publishes PHP, and
+# always leaves apt able to update.
+setup_php_repository() {
+    mkdir -p /etc/apt/keyrings /etc/apt/sources.list.d /etc/akpanel
+    remove_legacy_php_repos
+    rm -f "$AKPANEL_PHP_LIST"
+    PHP_REPO_SOURCE="distro"
+    echo "distro" > "$PHP_SOURCE_STATE"
+
+    [ "$SURY_STATE" = "ok" ] || probe_php_repo
+    if [ "$SURY_STATE" != "ok" ]; then
+        echo "PHP repo: packages.sury.org ${SURY_STATE} for ${OS_NAME} (${OS_CODENAME}); using the distro PHP" >> "$LOG_FILE"
+        apt-get update -y >> "$LOG_FILE" 2>&1 || true
+        return 0
+    fi
+
+    if curl -fsSL --max-time 30 "${AKPANEL_SURY_BASE}/apt.gpg" -o "${AKPANEL_PHP_KEY}.tmp" 2>>"$LOG_FILE" \
+        && [ -s "${AKPANEL_PHP_KEY}.tmp" ]; then
+        mv -f "${AKPANEL_PHP_KEY}.tmp" "$AKPANEL_PHP_KEY"
+        chmod 644 "$AKPANEL_PHP_KEY"
+    else
+        rm -f "${AKPANEL_PHP_KEY}.tmp"
+        if [ ! -s "$AKPANEL_PHP_KEY" ]; then
+            echo "PHP repo: could not download the packages.sury.org key; using the distro PHP" >> "$LOG_FILE"
+            apt-get update -y >> "$LOG_FILE" 2>&1 || true
+            return 0
+        fi
+    fi
+    echo "deb [signed-by=${AKPANEL_PHP_KEY}] ${AKPANEL_SURY_BASE} ${OS_CODENAME} main" > "$AKPANEL_PHP_LIST"
+
+    case "$(apt_update_php_repo)" in
+        bad)
+            echo "PHP repo: apt rejects the packages.sury.org signature; removing it" >> "$LOG_FILE"
+            rm -f "$AKPANEL_PHP_LIST"
+            apt-get update -y >> "$LOG_FILE" 2>&1 || true
+            return 0
+            ;;
+        transient)
+            # CDN mid-sync: keep the entry, the next apt-get update (or the panel) heals it.
+            echo "PHP repo: packages.sury.org index still syncing after retries; keeping the entry" >> "$LOG_FILE"
+            ;;
+    esac
+    PHP_REPO_SOURCE="sury"
+    echo "sury" > "$PHP_SOURCE_STATE"
+}
+
+# apt_update_php_repo runs apt-get update until packages.sury.org's index downloads
+# cleanly. Right after each publish its CDN edges can serve a stale InRelease next to new
+# Packages files ("File has unexpected size … Mirror sync in progress?") for a few minutes;
+# retries bypass caches and alternate xz/gz for up to ~4 minutes.
+# Prints ok | transient | bad (signature/key problem).
+APT_SURY_RETRY_WAITS="${APT_SURY_RETRY_WAITS:-10 20 30 40 60 60}"
+apt_update_php_repo() {
+    local out w n=0 extra=""
+    for w in $APT_SURY_RETRY_WAITS last; do
+        out=$(apt-get update -y $extra 2>&1); echo "$out" >> "$LOG_FILE"
+        if ! echo "$out" | grep -qE '^(E:|Err:|W:).*packages\.sury\.org'; then
+            echo ok; return 0
+        fi
+        if echo "$out" | grep -qE 'NO_PUBKEY|EXPKEYSIG|BADSIG|is not signed|not signed|Signed-By'; then
+            echo bad; return 0
+        fi
+        [ "$w" = last ] && break
+        n=$((n + 1))
+        echo "PHP repo: packages.sury.org mirror sync in progress, retry ${n} in ${w}s" >> "$LOG_FILE"
+        sleep "$w"
+        extra="-o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true"
+        [ $((n % 2)) -eq 1 ] && extra="$extra -o Acquire::CompressionTypes::Order::=xz"
+    done
+    echo transient
+}
+
+# resolve_php_versions keeps the chosen versions apt can really install; if none is left
+# the distro's own PHP becomes the primary so the server always gets a working php-fpm.
+resolve_php_versions() {
+    local have="" missing="" v distro_ver requested="$AKPANEL_PHP_VERSIONS"
+    for v in $AKPANEL_PHP_VERSIONS; do
+        if apt_pkg_available "php${v}-fpm"; then
+            have="$have $v"
+        else
+            missing="$missing $v"
+            echo "PHP ${v}: no php${v}-fpm package available, skipped" >> "$LOG_FILE"
+        fi
+    done
+    if [ -z "$have" ]; then
+        distro_ver=$(distro_php_version)
+        if [ -n "$distro_ver" ] && apt_pkg_available "php${distro_ver}-fpm"; then
+            echo "PHP: using distro PHP ${distro_ver} as primary" >> "$LOG_FILE"
+            have=" $distro_ver"
+        fi
+    fi
+    have=$(echo "$have" | xargs)
+    [ -n "$have" ] && AKPANEL_PHP_VERSIONS="$have"
+    # The repository is configured but its CDN still served a stale index: hand the
+    # missing versions to the panel, which installs them once apt can get them.
+    rm -f "$PHP_PENDING_FILE"
+    if [ "$PHP_REPO_SOURCE" = "sury" ] && [ -n "$(echo "$missing" | xargs)" ]; then
+        write_php_pending "$requested" "$(echo "$AKPANEL_PHP_VERSIONS" | awk '{print $1}')"
+        echo "PHP: pending for the panel to install later:${missing}" >> "$LOG_FILE"
+    fi
+    # run_task steps run in subshells: later steps re-read the resolved list from here.
+    mkdir -p /etc/akpanel
+    echo "$AKPANEL_PHP_VERSIONS" > "$PHP_VERSIONS_STATE"
+    echo "PHP versions to install: ${AKPANEL_PHP_VERSIONS} (source: ${PHP_REPO_SOURCE})" >> "$LOG_FILE"
+}
+
+# write_php_pending "REQUESTED" FALLBACK — see app/services/php_repo_service.go (phpPending).
+write_php_pending() {
+    local v list="" primary
+    primary=$(echo "$1" | awk '{print $1}')
+    for v in $1; do list="${list:+$list, }\"$v\""; done
+    mkdir -p "$(dirname "$PHP_PENDING_FILE")"
+    printf '{\n  "versions": [%s],\n  "primary": "%s",\n  "fallback": "%s"\n}\n' "$list" "$primary" "$2" > "$PHP_PENDING_FILE"
+}
+
+load_php_versions() {
+    local v
+    v=$(cat "$PHP_VERSIONS_STATE" 2>/dev/null | xargs)
+    [ -n "$v" ] && AKPANEL_PHP_VERSIONS="$v"
+    return 0
+}
+
+# Only packages that really exist for this release (php8.4+ dropped imap from core, the
+# distro archive carries a single branch).
+build_php_package_list() {
+    local PKG_LIST="" ver ext
+    for ver in $AKPANEL_PHP_VERSIONS; do
+        for ext in cli fpm cgi common mysql curl mbstring xml zip gd intl imap bcmath sqlite3 opcache; do
+            if apt_pkg_available "php${ver}-${ext}"; then
+                PKG_LIST="$PKG_LIST php${ver}-${ext}"
+            else
+                echo "php${ver}-${ext}: not available on ${OS_NAME}, skipped" >> "$LOG_FILE"
+            fi
+        done
+    done
+    echo "$PKG_LIST"
+}
+# <<< akpanel-php-repo ---------------------------------------------------------
+
+print_php_repo_warning() {
+    case "$SURY_STATE" in
+        unsupported)
+            echo -e "  ${YELLOW}⚠ packages.sury.org does not publish PHP for ${OS_NAME} (${OS_CODENAME}).${NC}"
+            echo -e "  ${YELLOW}  Only the distro PHP ${AKPANEL_PHP_VERSIONS} will be installed; other versions cannot be added later.${NC}"
+            echo -e "  ${DIM}  For multiple PHP versions use Ubuntu 22.04 / 24.04 / 26.04 LTS or Debian 12 / 13.${NC}"
+            ;;
+        offline)
+            echo -e "  ${YELLOW}⚠ Could not reach packages.sury.org; installing the distro PHP ${AKPANEL_PHP_VERSIONS}.${NC}"
+            echo -e "  ${DIM}  More versions can be added later from PHP → Versions once the server is online.${NC}"
+            ;;
+    esac
+}
+
+detect_os
+if [ -z "$OS_FAMILY" ]; then
+    echo -e "${RED}❌ Unsupported OS: ${OS_NAME:-unknown}. AKpanel needs Ubuntu (22.04/24.04/26.04 LTS) or Debian (12/13).${NC}"
+    exit 1
+fi
 
 # Pre-generate Root Password if not exists
 if [ -f /etc/akpanel/credentials.txt ]; then
@@ -170,11 +476,14 @@ if [ "$AUTO_CONFIRM" = false ]; then
     echo ""
 fi
 
+# Ask packages.sury.org what this release can get BEFORE asking which PHP to install.
+probe_php_repo
+
 # Web server mode (default: nginx + php-fpm). IDs match app/domain/mode.go.
 AKPANEL_WEB_PROFILE="nginx"
 
-# PHP versions — 8.3 always installed as primary
-AKPANEL_PHP_VERSIONS="8.3"
+# PHP versions: non-interactive installs take AKPANEL_PHP="8.3 8.2" (first = primary).
+AKPANEL_PHP_VERSIONS="$AKPANEL_PHP_PRIMARY_DEFAULT"
 
 if [ "$AUTO_CONFIRM" = false ]; then
     echo -e "${CYAN}${BOLD}Web Server Mode${NC} ${DIM}(can be changed later in Web servers → Mode)${NC}"
@@ -194,22 +503,22 @@ if [ "$AUTO_CONFIRM" = false ]; then
     echo ""
 
     echo -e "${CYAN}${BOLD}PHP Versions${NC}"
-    echo -e "  Primary version ${GREEN}8.3${NC} ${DIM}(falls back to the distro PHP if 8.3 is not packaged for this release)${NC}"
-    akpanel_read "  Install additional PHP versions? [y/N]: " INSTALL_EXTRA_PHP
-    if [[ "$INSTALL_EXTRA_PHP" =~ ^[Yy]$ ]]; then
-        echo -e "  Available: ${DIM}7.4  8.0  8.1  8.2  8.4${NC}"
-        akpanel_read "  Enter extra versions (space-separated, e.g. 8.1 8.2): " AKPANEL_PHP_EXTRA
-        for ver in $AKPANEL_PHP_EXTRA; do
-            ver=$(echo "$ver" | tr -d '[:alpha:]' | xargs)
-            [ -z "$ver" ] && continue
-            [ "$ver" = "8.3" ] && continue
-            case " $AKPANEL_PHP_VERSIONS " in
-                *" $ver "*) ;;
-                *) AKPANEL_PHP_VERSIONS="$AKPANEL_PHP_VERSIONS $ver" ;;
-            esac
-        done
+    echo -e "  System : ${GREEN}${OS_NAME}${NC} ${DIM}(${OS_CODENAME}, $(deb_arch))${NC}"
+    if [ "$SURY_STATE" = "ok" ]; then
+        echo -e "  Source : packages.sury.org ${DIM}— available:${NC} ${GREEN}${SURY_VERSIONS}${NC}"
+        akpanel_read "  Primary PHP version [${AKPANEL_PHP_PRIMARY_DEFAULT}]: " PHP_PRIMARY_CHOICE
+        akpanel_read "  Additional versions (space-separated, Enter for none): " AKPANEL_PHP_EXTRA
+        choose_php_versions "$PHP_PRIMARY_CHOICE" "$AKPANEL_PHP_EXTRA"
+    else
+        choose_php_versions "" ""
+        print_php_repo_warning
     fi
-    echo -e "  ${DIM}Will install PHP:${NC} ${GREEN}${AKPANEL_PHP_VERSIONS}${NC}\n"
+    echo -e "  ${DIM}Will install PHP:${NC} ${GREEN}${AKPANEL_PHP_VERSIONS}${NC} ${DIM}(first = default for new sites)${NC}\n"
+else
+    _php_req="${AKPANEL_PHP:-$AKPANEL_PHP_PRIMARY_DEFAULT}"
+    choose_php_versions "${_php_req%% *}" "$(echo "$_php_req" | cut -s -d' ' -f2-)"
+    [ "$SURY_STATE" = "ok" ] || print_php_repo_warning
+    echo -e "  PHP: ${GREEN}${AKPANEL_PHP_VERSIONS}${NC} ${DIM}(${OS_NAME})${NC}\n"
 fi
 
 if [ "$VERBOSE" = true ]; then
@@ -217,130 +526,6 @@ if [ "$VERBOSE" = true ]; then
 else
     echo -e "${BOLD}🚀 Starting Clean Automated Installation...${NC} ${DIM}(Logs: ${LOG_FILE} | Run with --verbose for raw logs)${NC}\n"
 fi
-
-# apt_pkg_available PKG — true when apt has an install candidate for PKG.
-apt_pkg_available() {
-    local cand
-    cand=$(apt-cache policy "$1" 2>/dev/null | awk '/Candidate:/ {print $2; exit}')
-    [ -n "$cand" ] && [ "$cand" != "(none)" ]
-}
-
-# Only packages that really exist for this release: php8.4+ dropped imap from core,
-# and the distro archive carries a single PHP branch.
-build_php_package_list() {
-    local PKG_LIST="" ver ext
-    for ver in $AKPANEL_PHP_VERSIONS; do
-        for ext in cli fpm cgi common mysql curl mbstring xml zip gd intl imap bcmath sqlite3; do
-            if apt_pkg_available "php${ver}-${ext}"; then
-                PKG_LIST="$PKG_LIST php${ver}-${ext}"
-            else
-                echo "php${ver}-${ext}: not available on ${OS_ID} ${UBUNTU_CODENAME}, skipped" >> "$LOG_FILE"
-            fi
-        done
-    done
-    echo "$PKG_LIST"
-}
-
-# setup_php_repository adds ondrej/php (Ubuntu PPA, or packages.sury.org on Debian) only
-# when it publishes a build for THIS release. Pointing apt at another release's suite
-# (e.g. noble on 26.04) breaks `apt-get update` for the whole system, so when there is no
-# build we remove any such entry and fall back to the distro's own PHP.
-PHP_REPO_SOURCE="distro"
-setup_php_repository() {
-    mkdir -p /etc/apt/keyrings /etc/apt/sources.list.d
-    local list=/etc/apt/sources.list.d/akpanel-php.list
-    local base key key_url f
-
-    # Stale/foreign entries from older installers or add-apt-repository.
-    for f in /etc/apt/sources.list.d/*ondrej* /etc/apt/sources.list.d/*sury*; do
-        [ -e "$f" ] || continue
-        rm -f "$f"
-    done
-    rm -f "$list"
-
-    case "$OS_ID" in
-        ubuntu)
-            base="https://ppa.launchpadcontent.net/ondrej/php/ubuntu"
-            key=/etc/apt/keyrings/akpanel-php.asc
-            ;;
-        debian)
-            base="https://packages.sury.org/php"
-            key=/etc/apt/keyrings/akpanel-php.gpg
-            key_url="https://packages.sury.org/php/apt.gpg"
-            ;;
-        *)
-            echo "PHP repo: unsupported OS '${OS_ID}', using distro packages" >> "$LOG_FILE"
-            return 0
-            ;;
-    esac
-
-    if ! curl -fsS -o /dev/null --max-time 20 "${base}/dists/${UBUNTU_CODENAME}/Release"; then
-        echo "PHP repo: ${base} has no build for '${UBUNTU_CODENAME}', using distro PHP" >> "$LOG_FILE"
-        return 0
-    fi
-
-    if [ "$OS_ID" = "ubuntu" ]; then
-        # The PPA rotates its signing key; ask Launchpad for the current one.
-        local fp
-        fp=$(curl -fsS --max-time 20 "https://api.launchpad.net/1.0/~ondrej/+archive/ubuntu/php" 2>/dev/null \
-            | grep -o '"signing_key_fingerprint": *"[0-9A-Fa-f]*"' | grep -o '[0-9A-Fa-f]\{16,\}' | head -1)
-        [ -z "$fp" ] && fp="71DAEAAB4AD4CAB6"
-        key_url="https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x${fp}"
-    fi
-    if ! curl -fsSL --max-time 30 "$key_url" -o "${key}.tmp" 2>>"$LOG_FILE" || [ ! -s "${key}.tmp" ]; then
-        rm -f "${key}.tmp"
-        echo "PHP repo: could not fetch signing key, using distro PHP" >> "$LOG_FILE"
-        return 0
-    fi
-    mv -f "${key}.tmp" "$key"
-    chmod 644 "$key"
-    echo "deb [signed-by=${key}] ${base} ${UBUNTU_CODENAME} main" > "$list"
-
-    if ! apt-get update -y >> "$LOG_FILE" 2>&1; then
-        echo "PHP repo: apt-get update failed with ${base}, removing it" >> "$LOG_FILE"
-        rm -f "$list"
-        apt-get update -y >> "$LOG_FILE" 2>&1 || true
-        return 0
-    fi
-    PHP_REPO_SOURCE="$base"
-}
-
-# resolve_php_versions keeps the requested versions apt can actually install. When the
-# primary (8.3) is missing — a new release the PPA does not cover yet — the distro's own
-# PHP becomes the primary so the server always ends up with a working php-fpm.
-resolve_php_versions() {
-    local want="$AKPANEL_PHP_VERSIONS" have="" v distro_ver
-    for v in $want; do
-        if apt_pkg_available "php${v}-fpm"; then
-            have="$have $v"
-        else
-            echo "PHP ${v}: no php${v}-fpm package available, skipped" >> "$LOG_FILE"
-        fi
-    done
-    if [ -z "$have" ]; then
-        distro_ver=$(apt-cache depends php-fpm 2>/dev/null | grep -o 'php[0-9]\.[0-9]*-fpm' | head -1 | sed 's/^php//; s/-fpm$//')
-        if [ -n "$distro_ver" ] && apt_pkg_available "php${distro_ver}-fpm"; then
-            echo "PHP: using distro PHP ${distro_ver} as primary" >> "$LOG_FILE"
-            have=" $distro_ver"
-        fi
-    fi
-    have=$(echo "$have" | xargs)
-    if [ -n "$have" ]; then
-        AKPANEL_PHP_VERSIONS="$have"
-    fi
-    # run_task steps run in subshells: later steps re-read the resolved list from here.
-    mkdir -p /etc/akpanel
-    echo "$AKPANEL_PHP_VERSIONS" > "$PHP_VERSIONS_STATE"
-    echo "PHP versions to install: ${AKPANEL_PHP_VERSIONS} (source: ${PHP_REPO_SOURCE})" >> "$LOG_FILE"
-}
-
-PHP_VERSIONS_STATE=/etc/akpanel/.install_php_versions
-load_php_versions() {
-    local v
-    v=$(cat "$PHP_VERSIONS_STATE" 2>/dev/null | xargs)
-    [ -n "$v" ] && AKPANEL_PHP_VERSIONS="$v"
-    return 0
-}
 
 write_php_default() {
     load_php_versions
@@ -1644,7 +1829,13 @@ echo -e "  💾 Credentials File: ${CYAN}/etc/akpanel/credentials.txt${NC}"
 echo -e "  📁 Websites Root   : ${CYAN}/var/www/sites${NC}"
 echo -e "  ⚙️ Web Stack       : ${CYAN}${AKPANEL_WEB_PROFILE}${NC}"
 load_php_versions
-echo -e "  🐘 PHP Versions    : ${CYAN}${AKPANEL_PHP_VERSIONS}${NC}"
+if [ -s "$PHP_PENDING_FILE" ]; then
+    echo -e "  🐘 PHP Versions    : ${CYAN}${AKPANEL_PHP_VERSIONS}${NC} ${YELLOW}(packages.sury.org mirror was syncing — the panel installs $(grep -o '"[0-9.]*"' "$PHP_PENDING_FILE" | head -n -2 | tr -d '"' | xargs) automatically within the hour)${NC}"
+elif [ "$(cat "$PHP_SOURCE_STATE" 2>/dev/null)" = "sury" ]; then
+    echo -e "  🐘 PHP Versions    : ${CYAN}${AKPANEL_PHP_VERSIONS}${NC} ${DIM}(packages.sury.org — more in PHP → Versions)${NC}"
+else
+    echo -e "  🐘 PHP Versions    : ${CYAN}${AKPANEL_PHP_VERSIONS}${NC} ${YELLOW}(distro only — packages.sury.org has no PHP for ${OS_CODENAME})${NC}"
+fi
 echo -e "  ⚙️ Config Dir      : ${CYAN}/etc/akpanel${NC}"
 echo -e "  📄 Installation Log: ${CYAN}${LOG_FILE}${NC}"
 echo -e "${GREEN}==============================================================================${NC}\n"

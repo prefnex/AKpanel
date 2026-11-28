@@ -2,6 +2,8 @@ package services
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -20,54 +23,91 @@ import (
 
 // PHP package source policy.
 //
-// Multi-PHP comes from ondrej/php (Launchpad PPA on Ubuntu, packages.sury.org on Debian),
-// but only when it publishes a build for THIS release. An entry for another release's
-// suite (the old installer wrote "noble" everywhere) or with a stale key makes
-// `apt-get update` fail for the whole system, which is how every PHP install broke. When
-// the repo has no build we drop it and the distro's own PHP branch is what is available.
+// Every PHP branch comes from Ondřej Surý's packages.sury.org/php, which publishes the
+// same set (5.6 … 8.x) for Ubuntu LTS and Debian stable releases. The old Launchpad PPA
+// (ppa:ondrej/php) is frozen and never got builds for Ubuntu 26.04, so it is migrated away
+// from: its entries are removed and replaced with ours.
+//
+// Support is decided by what the repository actually publishes for THIS release and
+// architecture (its Packages index), not by whether a Release file exists. When it
+// publishes nothing (Ubuntu interim releases, Debian testing) our entry is removed and the
+// distro's own PHP branch is the only installable version.
 
 const (
 	phpRepoList      = "/etc/apt/sources.list.d/akpanel-php.list"
-	phpRepoKeyUbuntu = "/etc/apt/keyrings/akpanel-php.asc"
-	phpRepoKeyDebian = "/etc/apt/keyrings/akpanel-php.gpg"
-	ondrejPPABase    = "https://ppa.launchpadcontent.net/ondrej/php/ubuntu"
+	phpRepoKey       = "/etc/apt/keyrings/akpanel-php.gpg"
 	suryBase         = "https://packages.sury.org/php"
-	// Current PPA signing key, used only if the Launchpad API cannot be reached.
-	ondrejPPAKeyFallback = "71DAEAAB4AD4CAB6"
+	suryKeyURL       = suryBase + "/apt.gpg"
+	phpRepoStateFile = "/etc/akpanel/php_repo.json"
+	aptSourcesDir    = "/etc/apt/sources.list.d"
 )
 
 var (
-	phpPkgNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.+-]{0,63}$`)
-	phpRepoMu    sync.Mutex
+	phpPkgNameRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9.+-]{0,63}$`)
+	repoFPMLineRe = regexp.MustCompile(`(?m)^Package: php(\d+\.\d+)-fpm\s*$`)
+	distroDepRe   = regexp.MustCompile(`php(\d+\.\d+)-fpm`)
+	// Hosts of PHP repositories we replace with our own entry.
+	legacyPHPRepoHosts = []string{"ppa.launchpadcontent.net/ondrej/php", "ppa.launchpad.net/ondrej/php", "packages.sury.org/php"}
+	phpRepoMu          sync.Mutex
 )
 
-// PHPRepoStatus describes where PHP packages come from on this server.
-type PHPRepoStatus struct {
-	OSID     string `json:"os_id"`
-	Codename string `json:"codename"`
-	Source   string `json:"source"` // "ondrej" | "sury" | "distro"
-	Message  string `json:"message"`
+// OSInfo is the apt-relevant identity of this server.
+type OSInfo struct {
+	ID       string `json:"id"`       // os-release ID (ubuntu, debian, linuxmint…)
+	Family   string `json:"family"`   // ubuntu | debian | "" (not apt-based / unknown)
+	Codename string `json:"codename"` // the Ubuntu/Debian codename repositories are keyed by
+	Version  string `json:"version"`  // VERSION_ID
+	Name     string `json:"name"`     // PRETTY_NAME
 }
 
-func readOSRelease() (id, codename string) {
-	b, err := os.ReadFile("/etc/os-release")
-	if err != nil {
-		return "", ""
-	}
-	for _, line := range strings.Split(string(b), "\n") {
+// parseOSRelease maps /etc/os-release to OSInfo. Derivatives (Mint, Pop!_OS, Zorin…)
+// carry UBUNTU_CODENAME, which is what Ubuntu repositories must be addressed with.
+func parseOSRelease(content string) OSInfo {
+	kv := map[string]string{}
+	for _, line := range strings.Split(content, "\n") {
 		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
 		if !ok {
 			continue
 		}
-		v = strings.Trim(v, `"'`)
-		switch k {
-		case "ID":
-			id = v
-		case "VERSION_CODENAME":
-			codename = v
+		kv[k] = strings.Trim(v, `"'`)
+	}
+	info := OSInfo{ID: kv["ID"], Version: kv["VERSION_ID"], Name: kv["PRETTY_NAME"]}
+	like := " " + kv["ID"] + " " + kv["ID_LIKE"] + " "
+	switch {
+	case kv["ID"] == "ubuntu" || (strings.Contains(like, " ubuntu ") && kv["UBUNTU_CODENAME"] != ""):
+		info.Family = "ubuntu"
+		info.Codename = kv["UBUNTU_CODENAME"]
+		if info.Codename == "" {
+			info.Codename = kv["VERSION_CODENAME"]
+		}
+	case strings.Contains(like, " debian "):
+		info.Family = "debian"
+		info.Codename = kv["DEBIAN_CODENAME"]
+		if info.Codename == "" {
+			info.Codename = kv["VERSION_CODENAME"]
 		}
 	}
-	return id, codename
+	if info.Name == "" {
+		info.Name = strings.TrimSpace(info.ID + " " + info.Version)
+	}
+	return info
+}
+
+func detectOS() OSInfo {
+	b, _ := os.ReadFile("/etc/os-release")
+	return parseOSRelease(string(b))
+}
+
+// debArch is the Debian architecture name of this build.
+func debArch() string {
+	switch runtime.GOARCH {
+	case "arm":
+		return "armhf"
+	case "386":
+		return "i386"
+	default:
+		return runtime.GOARCH // amd64, arm64
+	}
 }
 
 func httpGet(url string, timeout time.Duration) ([]byte, int, error) {
@@ -82,47 +122,230 @@ func httpGet(url string, timeout time.Duration) ([]byte, int, error) {
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	return body, resp.StatusCode, err
 }
 
-// removeForeignPHPRepos deletes ondrej/sury entries that are not ours (add-apt-repository
-// files, old installer files) so a wrong suite or missing key cannot break apt.
-func removeForeignPHPRepos(logf func(string)) {
-	for _, pattern := range []string{"/etc/apt/sources.list.d/*ondrej*", "/etc/apt/sources.list.d/*sury*"} {
-		matches, _ := filepath.Glob(pattern)
-		for _, m := range matches {
-			if err := os.Remove(m); err == nil {
-				logf("Removed stale PHP repository entry " + m)
+// parseRepoPHPVersions lists the PHP branches a Packages index carries (by phpX.Y-fpm).
+func parseRepoPHPVersions(packages string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range repoFPMLineRe.FindAllStringSubmatch(packages, -1) {
+		if !seen[m[1]] {
+			seen[m[1]] = true
+			out = append(out, m[1])
+		}
+	}
+	paths.SortPHPVersionsDesc(out)
+	return out
+}
+
+// probeSury returns the PHP branches packages.sury.org publishes for codename/arch.
+// A release it does not serve yields (nil, nil); only network trouble is an error.
+func probeSury(codename, arch string) ([]string, error) {
+	if codename == "" {
+		return nil, nil
+	}
+	url := fmt.Sprintf("%s/dists/%s/main/binary-%s/Packages.gz", suryBase, codename, arch)
+	body, code, err := httpGet(url, 60*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if code == http.StatusNotFound {
+		return nil, nil
+	}
+	if code != http.StatusOK {
+		return nil, fmt.Errorf("%s answered HTTP %d", suryBase, code)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("bad Packages index: %w", err)
+	}
+	raw, err := io.ReadAll(io.LimitReader(zr, 64<<20))
+	if err != nil {
+		return nil, fmt.Errorf("bad Packages index: %w", err)
+	}
+	return parseRepoPHPVersions(string(raw)), nil
+}
+
+// parseDistroPHP reads the PHP branch out of `apt-cache depends php-fpm`.
+func parseDistroPHP(out string) string {
+	if m := distroDepRe.FindStringSubmatch(out); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// distroPHPVersion is the branch the OS archive's php-fpm meta package points at.
+func distroPHPVersion() string {
+	out, _ := exec.Command("apt-cache", "depends", "php-fpm").Output()
+	return parseDistroPHP(string(out))
+}
+
+// legacyRepoFile reports whether a sources.list.d entry is a PHP repository we replace.
+func legacyRepoFile(name, content string) bool {
+	if filepath.Join(aptSourcesDir, name) == phpRepoList {
+		return false
+	}
+	lower := strings.ToLower(name)
+	if (strings.Contains(lower, "ondrej") || strings.Contains(lower, "sury")) && strings.Contains(lower, "php") {
+		return true
+	}
+	for _, h := range legacyPHPRepoHosts {
+		if strings.Contains(content, h) {
+			return true
+		}
+	}
+	return false
+}
+
+// commentLegacyLines disables one-line PHP repo entries inside a shared file
+// (/etc/apt/sources.list) without touching anything else in it.
+func commentLegacyLines(content string) (string, bool) {
+	lines := strings.Split(content, "\n")
+	changed := false
+	for i, l := range lines {
+		t := strings.TrimSpace(l)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		for _, h := range legacyPHPRepoHosts {
+			if strings.Contains(t, h) {
+				lines[i] = "# disabled by AKpanel (PHP now comes from " + suryBase + "): " + l
+				changed = true
+				break
 			}
 		}
 	}
+	return strings.Join(lines, "\n"), changed
 }
 
-func ondrejPPAKeyURL() string {
-	fp := ondrejPPAKeyFallback
-	if body, code, err := httpGet("https://api.launchpad.net/1.0/~ondrej/+archive/ubuntu/php", 20*time.Second); err == nil && code == 200 {
-		var meta struct {
-			Fingerprint string `json:"signing_key_fingerprint"`
+// removeLegacyPHPRepos drops every PHP repository entry that is not ours: the frozen
+// Launchpad PPA (add-apt-repository files, older AKpanel installers) and hand-made sury
+// entries, whose keys or suites may be wrong and would break `apt-get update`.
+func removeLegacyPHPRepos(logf func(string)) bool {
+	removed := false
+	entries, _ := os.ReadDir(aptSourcesDir)
+	for _, e := range entries {
+		if e.IsDir() || !(strings.HasSuffix(e.Name(), ".list") || strings.HasSuffix(e.Name(), ".sources")) {
+			continue
 		}
-		if json.Unmarshal(body, &meta) == nil && regexp.MustCompile(`^[0-9A-Fa-f]{16,40}$`).MatchString(meta.Fingerprint) {
-			fp = meta.Fingerprint
+		p := filepath.Join(aptSourcesDir, e.Name())
+		b, _ := os.ReadFile(p)
+		if legacyRepoFile(e.Name(), string(b)) {
+			if os.Remove(p) == nil {
+				logf("Removed old PHP repository entry " + p)
+				removed = true
+			}
 		}
 	}
-	return "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x" + fp
+	if b, err := os.ReadFile("/etc/apt/sources.list"); err == nil {
+		if out, changed := commentLegacyLines(string(b)); changed {
+			if os.WriteFile("/etc/apt/sources.list", []byte(out), 0644) == nil {
+				logf("Disabled old PHP repository lines in /etc/apt/sources.list")
+				removed = true
+			}
+		}
+	}
+	for _, pattern := range []string{"/etc/apt/keyrings/akpanel-php.asc", "/etc/apt/trusted.gpg.d/ondrej*"} {
+		matches, _ := filepath.Glob(pattern)
+		for _, m := range matches {
+			_ = os.Remove(m)
+		}
+	}
+	return removed
 }
 
 // aptUpdate runs apt-get update and returns its combined output.
-func aptUpdate() (string, error) {
-	cmd := exec.Command("apt-get", "update", "-y")
+func aptUpdate(extra ...string) (string, error) {
+	args := append([]string{"update", "-y", "-o", "DPkg::Lock::Timeout=120"}, extra...)
+	cmd := exec.Command("apt-get", args...)
 	cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
 
-// EnsurePHPRepository makes sure apt can be refreshed and, when the release is covered,
-// points at ondrej/php with the correct suite and signing key. It always ends with a
-// working `apt-get update` (dropping the repo if that is what breaks it).
+var (
+	suryAptErrRe = regexp.MustCompile(`(?m)^(E:|Err:|W:).*packages\.sury\.org`)
+	aptSigErrRe  = regexp.MustCompile(`NO_PUBKEY|EXPKEYSIG|BADSIG|not signed|Signed-By`)
+)
+
+// classifySuryUpdate reads apt-get update output: "ok" when packages.sury.org was fetched
+// cleanly, "bad" for signature/key problems, "transient" for CDN mid-sync mismatches.
+func classifySuryUpdate(out string) string {
+	if !suryAptErrRe.MatchString(out) {
+		return "ok"
+	}
+	if aptSigErrRe.MatchString(out) {
+		return "bad"
+	}
+	return "transient"
+}
+
+// PHPRepoStatus describes where PHP packages come from on this server.
+type PHPRepoStatus struct {
+	OS            OSInfo    `json:"os"`
+	Arch          string    `json:"arch"`
+	Source        string    `json:"source"`         // "sury" | "distro"
+	RepoURL       string    `json:"repo_url"`       // set when Source == "sury"
+	Supported     bool      `json:"supported"`      // sury publishes PHP for this release
+	Reachable     bool      `json:"reachable"`      // the last probe reached packages.sury.org
+	RepoVersions  []string  `json:"repo_versions"`  // branches sury publishes for this release
+	DistroVersion string    `json:"distro_version"` // the OS archive's own branch
+	Installable   []string  `json:"installable"`    // what apt can install right now
+	Migrated      bool      `json:"migrated"`       // old PPA/sury entries were replaced
+	Pending       []string  `json:"pending"`        // installer versions waiting for the repository
+	Message       string    `json:"message"`
+	CheckedAt     time.Time `json:"checked_at"`
+}
+
+func saveRepoStatus(st PHPRepoStatus) {
+	if b, err := json.MarshalIndent(st, "", "  "); err == nil {
+		_ = os.MkdirAll(filepath.Dir(phpRepoStateFile), 0755)
+		_ = os.WriteFile(phpRepoStateFile, b, 0644)
+	}
+}
+
+func (p *PHPManagerService) installableVersions() []string {
+	var out []string
+	for v, ok := range p.AvailablePHPVersions() {
+		if ok {
+			out = append(out, v)
+		}
+	}
+	paths.SortPHPVersionsDesc(out)
+	return out
+}
+
+// GetPHPRepoStatus returns the last saved check, refreshed with what apt can install now.
+// It never touches the network or apt sources.
+func (p *PHPManagerService) GetPHPRepoStatus() PHPRepoStatus {
+	var st PHPRepoStatus
+	if b, err := os.ReadFile(phpRepoStateFile); err == nil {
+		_ = json.Unmarshal(b, &st)
+	}
+	if st.OS.ID == "" {
+		st.OS = detectOS()
+		st.Arch = debArch()
+		if b, err := os.ReadFile(phpRepoList); err == nil && strings.Contains(string(b), suryBase) {
+			st.Source, st.RepoURL = "sury", suryBase
+		} else {
+			st.Source = "distro"
+		}
+		st.Message = "Not checked yet. Run a repository check to see which PHP versions this server can get."
+	}
+	st.DistroVersion = distroPHPVersion()
+	st.Installable = p.installableVersions()
+	st.Pending = nil
+	if pd, ok := readPHPPending(); ok {
+		st.Pending = pd.Versions
+	}
+	return st
+}
+
+// EnsurePHPRepository points apt at packages.sury.org when it publishes PHP for this
+// release, migrates old PPA entries away, and always ends with a working apt-get update
+// (dropping our entry if that is what breaks it). The result is saved for the PHP pages.
 func (p *PHPManagerService) EnsurePHPRepository(logf func(string)) PHPRepoStatus {
 	if logf == nil {
 		logf = func(string) {}
@@ -130,84 +353,275 @@ func (p *PHPManagerService) EnsurePHPRepository(logf func(string)) PHPRepoStatus
 	phpRepoMu.Lock()
 	defer phpRepoMu.Unlock()
 
-	id, codename := readOSRelease()
-	st := PHPRepoStatus{OSID: id, Codename: codename, Source: "distro"}
+	st := PHPRepoStatus{OS: detectOS(), Arch: debArch(), Source: "distro", CheckedAt: time.Now().UTC()}
+	defer func() {
+		st.DistroVersion = distroPHPVersion()
+		st.Installable = p.installableVersions()
+		saveRepoStatus(st)
+	}()
 
-	var base, keyPath, keyURL, source string
-	switch id {
-	case "ubuntu":
-		base, keyPath, source = ondrejPPABase, phpRepoKeyUbuntu, "ondrej"
-	case "debian":
-		base, keyPath, keyURL, source = suryBase, phpRepoKeyDebian, suryBase+"/apt.gpg", "sury"
+	logf(fmt.Sprintf("System: %s (%s, %s/%s)", st.OS.Name, st.Arch, st.OS.Family, st.OS.Codename))
+	st.Migrated = removeLegacyPHPRepos(logf)
+
+	if st.OS.Family == "" || st.OS.Codename == "" {
+		_ = os.Remove(phpRepoList)
+		st.Message = fmt.Sprintf("%s is not an Ubuntu/Debian release AKpanel knows; only the distro PHP packages are used.", st.OS.Name)
+		p.refreshAptAfterRepoChange(logf, &st)
+		return st
 	}
 
-	wantLine := ""
-	if base != "" && codename != "" {
-		wantLine = fmt.Sprintf("deb [signed-by=%s] %s %s main", keyPath, base, codename)
-	}
+	logf(fmt.Sprintf("Checking what %s publishes for %s/%s", suryBase, st.OS.Codename, st.Arch))
+	versions, err := probeSury(st.OS.Codename, st.Arch)
+	wantLine := fmt.Sprintf("deb [signed-by=%s] %s %s main", phpRepoKey, suryBase, st.OS.Codename)
+	cur, _ := os.ReadFile(phpRepoList)
+	haveOurs := strings.TrimSpace(string(cur)) == wantLine
 
-	// Already configured correctly: just refresh.
-	if cur, err := os.ReadFile(phpRepoList); err == nil && wantLine != "" && strings.TrimSpace(string(cur)) == wantLine {
-		if _, err := os.Stat(keyPath); err == nil {
-			removeForeignPHPRepos(logf)
-			if out, err := aptUpdate(); err == nil {
-				st.Source = source
-				st.Message = fmt.Sprintf("Using %s for %s %s", base, id, codename)
-				return st
-			} else {
-				logf("apt-get update failed with the PHP repository, re-checking it")
-				logTail(logf, out)
-			}
+	switch {
+	case err != nil:
+		// Offline: never tear down a working entry because of a network hiccup.
+		st.Message = "Could not reach packages.sury.org (" + err.Error() + "); the current package source is kept."
+		logf(st.Message)
+		if haveOurs {
+			st.Source, st.RepoURL, st.Supported = "sury", suryBase, true
 		}
+		p.refreshAptAfterRepoChange(logf, &st)
+		return st
+	case len(versions) == 0:
+		st.Reachable = true
+		_ = os.Remove(phpRepoList)
+		st.Message = fmt.Sprintf("packages.sury.org does not publish PHP for %s (%s) yet, so only the distro PHP version can be installed. Ubuntu LTS (22.04, 24.04, 26.04) and Debian stable (11, 12, 13) are fully supported.", st.OS.Name, st.OS.Codename)
+		logf(st.Message)
+		p.refreshAptAfterRepoChange(logf, &st)
+		return st
 	}
 
-	removeForeignPHPRepos(logf)
-	_ = os.Remove(phpRepoList)
+	st.Reachable, st.Supported, st.RepoVersions = true, true, versions
+	logf("Published PHP versions: " + strings.Join(versions, ", "))
 
-	if wantLine == "" {
-		st.Message = fmt.Sprintf("No multi-PHP repository for %q; using distro PHP packages", id)
-	} else if _, code, err := httpGet(fmt.Sprintf("%s/dists/%s/Release", base, codename), 20*time.Second); err != nil || code != 200 {
-		st.Message = fmt.Sprintf("%s has no packages for %s %s yet; only the distro PHP version can be installed", base, id, codename)
+	// Refresh the signing key every time (it rotates); keep the old one if the download fails.
+	if key, code, kerr := httpGet(suryKeyURL, 30*time.Second); kerr == nil && code == 200 && len(key) > 0 {
+		_ = os.MkdirAll(filepath.Dir(phpRepoKey), 0755)
+		if werr := os.WriteFile(phpRepoKey, key, 0644); werr != nil {
+			logf("Could not write the signing key: " + werr.Error())
+		}
 	} else {
-		if id == "ubuntu" {
-			keyURL = ondrejPPAKeyURL()
-		}
-		logf("Fetching PHP repository signing key")
-		key, code, err := httpGet(keyURL, 30*time.Second)
-		if err != nil || code != 200 || len(key) == 0 {
-			st.Message = "Could not download the PHP repository signing key; using distro PHP packages"
-		} else {
-			_ = os.MkdirAll(filepath.Dir(keyPath), 0755)
-			if err := os.WriteFile(keyPath, key, 0644); err != nil {
-				st.Message = "Could not write the PHP repository key: " + err.Error()
-			} else if err := os.WriteFile(phpRepoList, []byte(wantLine+"\n"), 0644); err != nil {
-				st.Message = "Could not write the PHP repository entry: " + err.Error()
-			} else {
-				logf(fmt.Sprintf("Added %s (%s)", base, codename))
-				st.Source = source
-			}
-		}
+		logf("Could not download the signing key; keeping the existing one")
 	}
-
-	logf("Refreshing package lists (apt-get update)")
-	if out, err := aptUpdate(); err != nil {
-		if st.Source != "distro" {
-			logf("apt-get update failed with the PHP repository; removing it")
-			logTail(logf, out)
-			_ = os.Remove(phpRepoList)
-			st.Source = "distro"
-			st.Message = "PHP repository rejected by apt; using distro PHP packages"
-			if out2, err2 := aptUpdate(); err2 != nil {
-				logTail(logf, out2)
-			}
-		} else {
-			logTail(logf, out)
+	if _, kerr := os.Stat(phpRepoKey); kerr != nil {
+		_ = os.Remove(phpRepoList)
+		st.Supported = false
+		st.Message = "The packages.sury.org signing key is missing and could not be downloaded; only the distro PHP version can be installed."
+		p.refreshAptAfterRepoChange(logf, &st)
+		return st
+	}
+	if !haveOurs {
+		if werr := os.WriteFile(phpRepoList, []byte(wantLine+"\n"), 0644); werr != nil {
+			st.Message = "Could not write " + phpRepoList + ": " + werr.Error()
+			p.refreshAptAfterRepoChange(logf, &st)
+			return st
 		}
+		logf("Added " + suryBase + " (" + st.OS.Codename + ")")
 	}
-	if st.Source != "distro" {
-		st.Message = fmt.Sprintf("Using %s for %s %s", base, id, codename)
-	}
+	st.Source, st.RepoURL = "sury", suryBase
+	st.Message = fmt.Sprintf("PHP %s are available from packages.sury.org for %s.", strings.Join(versions, ", "), st.OS.Name)
+	p.refreshAptAfterRepoChange(logf, &st)
 	return st
+}
+
+// refreshAptAfterRepoChange runs apt-get update. packages.sury.org's CDN sometimes serves
+// an index from mid-sync (size/hash mismatch), so those are retried bypassing the cache
+// and never cause the entry to be dropped; only a signature/key failure removes it.
+func (p *PHPManagerService) refreshAptAfterRepoChange(logf func(string), st *PHPRepoStatus) {
+	logf("Refreshing package lists (apt-get update)")
+	var out string
+	var err error
+	verdict := "ok"
+	// Right after each publish the CDN can serve a stale InRelease next to new Packages
+	// files for a few minutes; retry bypassing caches, alternating xz/gz.
+	waits := []time.Duration{10, 20, 30, 40, 60, 60}
+	for attempt := 0; ; attempt++ {
+		var extra []string
+		if attempt > 0 {
+			extra = []string{"-o", "Acquire::http::No-Cache=true", "-o", "Acquire::https::No-Cache=true"}
+			if attempt%2 == 1 {
+				extra = append(extra, "-o", "Acquire::CompressionTypes::Order::=xz")
+			}
+		}
+		out, err = aptUpdate(extra...)
+		verdict = "ok"
+		if st.Source == "sury" {
+			verdict = classifySuryUpdate(out)
+		}
+		if verdict != "transient" || attempt >= len(waits) {
+			break
+		}
+		logf(fmt.Sprintf("packages.sury.org mirror sync in progress, retrying in %ds (%d/%d)", waits[attempt], attempt+1, len(waits)))
+		time.Sleep(waits[attempt] * time.Second)
+	}
+	switch verdict {
+	case "bad":
+		logf("apt rejects the packages.sury.org signature; removing the entry")
+		logTail(logf, out)
+		_ = os.Remove(phpRepoList)
+		st.Source, st.RepoURL, st.Supported = "distro", "", false
+		st.Message = "apt rejected the packages.sury.org signature (see the log); only the distro PHP version can be installed. Run the check again to retry."
+		if out2, err2 := aptUpdate(); err2 != nil {
+			logTail(logf, out2)
+		}
+		return
+	case "transient":
+		logf("packages.sury.org is still syncing; the entry is kept and will work on the next refresh")
+		st.Message += " (the repository index was mid-sync; re-check in a few minutes if a version is missing)"
+		return
+	}
+	if err != nil {
+		logf("apt-get update reported errors not caused by the PHP repository:")
+		logTail(logf, out)
+	}
+}
+
+// StartRepoCheck re-checks the PHP repository as a live task (log in the task dialog).
+func (p *PHPManagerService) StartRepoCheck() (taskID, title string) {
+	title = "PHP repository check"
+	taskID = p.newTask(title)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				p.failTask(taskID, fmt.Sprintf("internal error: %v", r))
+			}
+		}()
+		p.setProgress(taskID, 10)
+		st := p.EnsurePHPRepository(func(s string) { p.appendLog(taskID, s) })
+		p.setProgress(taskID, 90)
+		if len(st.Installable) > 0 {
+			p.appendLog(taskID, "Installable now: PHP "+strings.Join(st.Installable, ", "))
+		}
+		p.appendLog(taskID, st.Message)
+		p.setTaskStatus(taskID, "completed", 100)
+	}()
+	return taskID, title
+}
+
+// phpPendingFile lists PHP versions the installer wanted but could not get yet (the
+// packages.sury.org CDN can serve a stale index for up to an hour after each publish).
+// The watcher installs them once apt can, then removes the file.
+const phpPendingFile = "/etc/akpanel/php_pending.json"
+
+type phpPending struct {
+	Versions []string `json:"versions"` // requested, primary first
+	Primary  string   `json:"primary"`
+	Fallback string   `json:"fallback"` // what the installer used instead (current default)
+}
+
+func readPHPPending() (phpPending, bool) {
+	var pd phpPending
+	b, err := os.ReadFile(phpPendingFile)
+	if err != nil || json.Unmarshal(b, &pd) != nil {
+		return pd, false
+	}
+	return pd, true
+}
+
+// WatchPHPRepository re-checks the repository shortly after boot and then daily (every
+// 10 minutes while installer versions are pending), so servers still on the frozen PPA
+// are migrated, new releases are picked up as soon as packages.sury.org publishes them,
+// and versions the installer could not get are installed when they become available.
+func (p *PHPManagerService) WatchPHPRepository() {
+	go func() {
+		defer func() { _ = recover() }()
+		time.Sleep(30 * time.Second)
+		for {
+			p.periodicRepoCheck()
+			pending := p.installPendingPHP()
+			if pending {
+				time.Sleep(10 * time.Minute)
+			} else {
+				time.Sleep(24 * time.Hour)
+			}
+		}
+	}()
+}
+
+// installPendingPHP installs pending installer versions that apt can now get. It reports
+// whether anything is still pending.
+func (p *PHPManagerService) installPendingPHP() bool {
+	pd, ok := readPHPPending()
+	if !ok {
+		return false
+	}
+	log := func(s string) { fmt.Println("php pending:", s) }
+	st := p.EnsurePHPRepository(log)
+	avail := map[string]bool{}
+	for _, v := range st.Installable {
+		avail[v] = true
+	}
+	var left []string
+	for _, v := range pd.Versions {
+		if !paths.IsPHPVersionString(v) || paths.PHPFPMInstalled(v) {
+			continue
+		}
+		if !avail[v] {
+			left = append(left, v)
+			continue
+		}
+		log("installing PHP " + v)
+		if err := p.InstallVersion(v); err != nil {
+			log("PHP " + v + ": " + err.Error())
+			left = append(left, v)
+		}
+	}
+	// The installer's choice becomes the default only if nobody changed it meanwhile.
+	if pd.Primary != "" && paths.PHPFPMInstalled(pd.Primary) && p.getDefaultFPMVersion() == pd.Fallback && pd.Fallback != pd.Primary {
+		if err := p.SetDefaultFPM(pd.Primary); err == nil {
+			_ = p.SetDefaultCLI(pd.Primary)
+			log("PHP " + pd.Primary + " is now the default")
+		}
+		pd.Fallback = pd.Primary
+	}
+	if len(left) == 0 {
+		_ = os.Remove(phpPendingFile)
+		return false
+	}
+	pd.Versions = left
+	if b, err := json.MarshalIndent(pd, "", "  "); err == nil {
+		_ = os.WriteFile(phpPendingFile, b, 0644)
+	}
+	return true
+}
+
+func (p *PHPManagerService) periodicRepoCheck() {
+	info := detectOS()
+	needsFix := false
+	entries, _ := os.ReadDir(aptSourcesDir)
+	for _, e := range entries {
+		b, _ := os.ReadFile(filepath.Join(aptSourcesDir, e.Name()))
+		if !e.IsDir() && legacyRepoFile(e.Name(), string(b)) {
+			needsFix = true
+		}
+	}
+	versions, err := probeSury(info.Codename, debArch())
+	if err != nil {
+		return
+	}
+	cur, _ := os.ReadFile(phpRepoList)
+	want := fmt.Sprintf("deb [signed-by=%s] %s %s main", phpRepoKey, suryBase, info.Codename)
+	haveOurs := strings.TrimSpace(string(cur)) == want
+	if (len(versions) > 0) != haveOurs {
+		needsFix = true
+	}
+	if _, serr := os.Stat(phpRepoStateFile); serr != nil {
+		needsFix = true
+	}
+	if needsFix {
+		log := func(s string) { fmt.Println("php repo:", s) }
+		p.EnsurePHPRepository(log)
+		return
+	}
+	// Nothing to change: just record the fresh probe.
+	st := p.GetPHPRepoStatus()
+	st.OS, st.Arch, st.Reachable = info, debArch(), true
+	st.Supported, st.RepoVersions, st.CheckedAt = len(versions) > 0, versions, time.Now().UTC()
+	saveRepoStatus(st)
 }
 
 func logTail(logf func(string), out string) {
@@ -402,7 +816,7 @@ func (p *PHPManagerService) runInstallTask(taskID string, req LiveInstallRequest
 				}
 			}
 			paths.SortPHPVersionsDesc(avail)
-			msg := fmt.Sprintf("PHP %s is not available for %s %s.", req.Version, st.OSID, st.Codename)
+			msg := fmt.Sprintf("PHP %s is not available for %s %s.", req.Version, st.OS.Name, st.OS.Codename)
 			if len(avail) > 0 {
 				msg += " Installable versions: " + strings.Join(avail, ", ")
 			}
@@ -426,7 +840,7 @@ func (p *PHPManagerService) runInstallTask(taskID string, req LiveInstallRequest
 		case cands[generic]:
 			pkgs = []string{generic}
 		default:
-			p.failTask(taskID, fmt.Sprintf("No package %s available for %s %s", pk, st.OSID, st.Codename))
+			p.failTask(taskID, fmt.Sprintf("No package %s available for %s %s", pk, st.OS.Name, st.OS.Codename))
 			return
 		}
 	case "ffmpeg":

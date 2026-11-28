@@ -235,6 +235,30 @@ func (c *ClientController) UpdateWebsiteDocroot(ctx http.Context) http.Response 
 	})
 }
 
+// POST /api/client/websites/php — {domain, version}; version "" follows the account again.
+func (c *ClientController) UpdateWebsitePHP(ctx http.Context) http.Response {
+	username, errResp := c.requireUsername(ctx)
+	if errResp != nil {
+		return errResp
+	}
+	var req struct {
+		Domain  string `json:"domain"`
+		Version string `json:"version"`
+	}
+	if err := ctx.Request().Bind(&req); err != nil || req.Domain == "" {
+		return ctx.Response().Status(400).Json(http.Json{"status": false, "message": "domain is required."})
+	}
+	v, err := c.clientService.SetWebsitePHPVersion(username, req.Domain, req.Version)
+	if err != nil {
+		return ctx.Response().Status(400).Json(http.Json{"status": false, "message": err.Error(), "php_version": v})
+	}
+	return ctx.Response().Success().Json(http.Json{
+		"status":      true,
+		"message":     fmt.Sprintf("%s now runs PHP %s.", req.Domain, v),
+		"php_version": v,
+	})
+}
+
 // POST /api/client/websites/delete
 func (c *ClientController) DeleteWebsite(ctx http.Context) http.Response {
 	username, errResp := c.requireUsername(ctx)
@@ -722,27 +746,3 @@ func (c *ClientController) WebmailSSO(ctx http.Context) http.Response {
 	return ctx.Response().Success().Json(http.Json{"status": true, "url": "/webmail/sso?token=" + token})
 }
 
-// GET /api/client/backups
-func (c *ClientController) Backups(ctx http.Context) http.Response {
-	username := c.getUsername(ctx)
-	backups, err := c.clientService.ListBackups(username)
-	if err != nil {
-		return ctx.Response().Status(500).Json(http.Json{"status": false, "message": err.Error()})
-	}
-	return ctx.Response().Success().Json(http.Json{"status": true, "data": backups, "backups": backups})
-}
-
-// POST /api/client/backups/generate
-func (c *ClientController) GenerateBackup(ctx http.Context) http.Response {
-	username := c.getUsername(ctx)
-	archiveName, err := c.clientService.GenerateBackup(username)
-	if err != nil {
-		return ctx.Response().Status(500).Json(http.Json{"status": false, "message": err.Error()})
-	}
-
-	return ctx.Response().Success().Json(http.Json{
-		"status":    true,
-		"message":   "Account backup generated successfully!",
-		"file_name": archiveName,
-	})
-}

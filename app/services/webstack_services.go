@@ -147,15 +147,17 @@ func builtinServices() []struct {
 	view                  serviceView
 } {
 	sock := "unix:" + paths.PHPSocket(paths.DefaultPHPVersion())
+	// Roundcube and phpMyAdmin run on their own pinned version (see panel_tools_php.go).
+	toolsSock := "unix:" + paths.PHPSocket(paths.PanelToolsPHPVersion())
 	cert, key := fallbackSSLPaths()
 	return []struct {
 		nginxName, apacheName string
 		view                  serviceView
 	}{
 		{"default", "000-akpanel-default.conf", serviceView{Kind: "default", Host: "localhost", Root: acmeWebRoot, PHPSocket: sock, SSLCert: cert, SSLKey: key}},
-		{"akpanel-roundcube-internal.conf", "akpanel-roundcube-internal.conf", serviceView{Kind: "internal_php", Listen: internalRoundcubeAddr, Root: paths.RoundcubeWebRoot(), PHPSocket: sock}},
+		{"akpanel-roundcube-internal.conf", "akpanel-roundcube-internal.conf", serviceView{Kind: "internal_php", Listen: internalRoundcubeAddr, Root: paths.RoundcubeWebRoot(), PHPSocket: toolsSock}},
 		{"akpanel-pma-internal.conf", "akpanel-pma-internal.conf", serviceView{
-			Kind: "internal_php", Listen: internalPMAAddr, Root: pmaRoot(), PHPSocket: sock, URLPrefix: "/phpmyadmin",
+			Kind: "internal_php", Listen: internalPMAAddr, Root: pmaRoot(), PHPSocket: toolsSock, URLPrefix: "/phpmyadmin",
 			Rewrites: []string{`rewrite ^/phpmyadmin(/.*)$ $1 last;`, `rewrite ^/phpmyadmin$ /index.php last;`},
 		}},
 	}
@@ -332,15 +334,20 @@ func fallbackSSLPaths() (string, string) {
 	return cert, key
 }
 
-// siteSSLPaths: /etc/akpanel/ssl/{domain} (or its parent for a wildcard), else the fallback.
+// siteSSLPaths: /etc/akpanel/ssl/{domain}, else the parent domain's certificate when it
+// actually lists this name (SAN or one-level wildcard), else the fallback. Serving the
+// parent's certificate for a name it does not cover is what made cpanel.<domain> show
+// "Not secure" while <domain> itself was fine.
 func siteSSLPaths(domainName string) (string, string) {
-	candidates := []string{domainName}
-	if parts := strings.Split(domainName, "."); len(parts) > 2 {
-		candidates = append(candidates, strings.Join(parts[1:], "."))
+	if domain.SSLCertsExist(domainName) {
+		return domain.SSLCertPath(domainName), domain.SSLKeyPath(domainName)
 	}
-	for _, name := range candidates {
-		if domain.SSLCertsExist(name) {
-			return domain.SSLCertPath(name), domain.SSLKeyPath(name)
+	if parts := strings.Split(domainName, "."); len(parts) > 2 {
+		parent := strings.Join(parts[1:], ".")
+		if domain.SSLCertsExist(parent) {
+			if info, ok := InspectCertificateFile(domain.SSLCertPath(parent)); ok && certCovers(info.DNSNames, strings.ToLower(domainName)) {
+				return domain.SSLCertPath(parent), domain.SSLKeyPath(parent)
+			}
 		}
 	}
 	return fallbackSSLPaths()
@@ -361,6 +368,21 @@ func (w *WebStackService) RebuildServices() (int, error) {
 		return 0, err
 	}
 	return len(w.loadServices()), nil
+}
+
+// RefreshDomainAndServices re-renders a domain and every panel service vhost under it
+// (cpanel. webmail. …) so all of them pick up a newly issued certificate.
+func (w *WebStackService) RefreshDomainAndServices(name string) error {
+	err := w.RefreshDomain(name)
+	suffix := "." + strings.ToLower(name)
+	for _, s := range w.loadServices() {
+		if s.Host != name && strings.HasSuffix(strings.ToLower(s.Host), suffix) {
+			if e := w.EnsureServiceVhost(s); e != nil && err == nil {
+				err = e
+			}
+		}
+	}
+	return err
 }
 
 // RefreshDomain re-renders whatever serves name (customer site or panel service vhost),

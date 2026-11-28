@@ -60,6 +60,11 @@ export default function PackagesManager({ showToast }) {
     default_web_engine: 'nginx',
     default_php_version: '8.2',
     shell_access: true,
+    backup_access: true,
+    backup_self: true,
+    backup_hourly: false,
+    backup_max_jobs: 3,
+    backup_max_keep: 7,
   });
 
   const fetchPackages = async () => {
@@ -108,6 +113,11 @@ export default function PackagesManager({ showToast }) {
       default_web_engine: 'nginx',
       default_php_version: '8.2',
       shell_access: true,
+      backup_access: true,
+      backup_self: true,
+      backup_hourly: false,
+      backup_max_jobs: 3,
+      backup_max_keep: 7,
     });
     setIsModalOpen(true);
   };
@@ -549,6 +559,42 @@ export default function PackagesManager({ showToast }) {
                 <option value="Reseller">Reseller</option>
                 <option value="VIP">VIP</option>
               </select>
+            </div>
+
+            {/* Backups: what accounts on this package may do */}
+            <div className="space-y-2 rounded-xl border border-zinc-800 p-3">
+              <p className="font-bold text-zinc-300">Backups</p>
+              <label className="flex items-center gap-2 text-zinc-300">
+                <input type="checkbox" checked={!!formData.backup_access}
+                  onChange={(e) => setFormData(prev => ({ ...prev, backup_access: e.target.checked, backup_self: e.target.checked ? prev.backup_self : false }))} />
+                See, download and restore their backups
+              </label>
+              <label className={`flex items-center gap-2 ${formData.backup_access ? 'text-zinc-300' : 'text-zinc-600'}`}>
+                <input type="checkbox" disabled={!formData.backup_access} checked={!!formData.backup_self}
+                  onChange={(e) => setFormData(prev => ({ ...prev, backup_self: e.target.checked }))} />
+                Create and schedule their own backups (on storage you open to accounts)
+              </label>
+              {formData.backup_self && (
+                <div className="grid grid-cols-3 gap-3 pt-1">
+                  <div className="space-y-1">
+                    <label className="text-zinc-400">Max jobs</label>
+                    <Input type="number" min={1} value={formData.backup_max_jobs || 3}
+                      onChange={(e) => setFormData(prev => ({ ...prev, backup_max_jobs: parseInt(e.target.value) || 3 }))}
+                      className="bg-zinc-950 border-zinc-800 rounded-xl text-xs font-mono text-white" />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-zinc-400">Max copies kept</label>
+                    <Input type="number" min={1} value={formData.backup_max_keep || 7}
+                      onChange={(e) => setFormData(prev => ({ ...prev, backup_max_keep: parseInt(e.target.value) || 7 }))}
+                      className="bg-zinc-950 border-zinc-800 rounded-xl text-xs font-mono text-white" />
+                  </div>
+                  <label className="flex items-end gap-2 pb-2 text-zinc-300">
+                    <input type="checkbox" checked={!!formData.backup_hourly}
+                      onChange={(e) => setFormData(prev => ({ ...prev, backup_hourly: e.target.checked }))} />
+                    Hourly allowed
+                  </label>
+                </div>
+              )}
             </div>
 
             <DialogFooter className="pt-3 border-t border-zinc-800">

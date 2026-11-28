@@ -1,306 +1,136 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  Database, 
-  Plus, 
-  Trash2, 
-  ExternalLink, 
-  Key, 
-  RefreshCw, 
-  Lock, 
-  Search, 
-  Check, 
-  Copy,
-  Users
-} from 'lucide-react';
-import { Card } from '../../components/ui/card';
-import { Button } from '../../components/ui/button';
-import { Input } from '../../components/ui/input';
-import { Badge } from '../../components/ui/badge';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../../components/ui/dialog';
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import { Database, ExternalLink, Loader2, Plus, Trash2, User } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Skeleton } from '@/components/ui/skeleton';
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from '@/components/ui/dialog';
+import PageHeader from '@/components/app/PageHeader';
+import EmptyState from '@/components/app/EmptyState';
+import ConfirmDialog from '@/components/app/ConfirmDialog';
+import { api } from '@/lib/api';
+import { CopyButton, DetailRow, PasswordInput, openPhpMyAdmin } from './clientUI';
 
-export default function ClientDatabasesPage({ showToast, username }) {
-  const [databases, setDatabases] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [isAddOpen, setIsAddOpen] = useState(false);
-  const [dbSuffix, setDbSuffix] = useState('');
-  const [dbUserSuffix, setDbUserSuffix] = useState('');
-  const [dbPassword, setDbPassword] = useState('');
-  const [search, setSearch] = useState('');
-  const [copiedKey, setCopiedKey] = useState('');
+const ident = (s) => s.replace(/[^A-Za-z0-9_]/g, '').slice(0, 32);
 
-  const fetchDatabases = async () => {
-    setLoading(true);
-    try {
-      const res = await fetch('/api/client/databases');
-      if (res.ok) {
-        const json = await res.json();
-        setDatabases(json.data || []);
-      }
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setLoading(false);
-    }
-  };
+export default function ClientDatabasesPage({ username }) {
+  const qc = useQueryClient();
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState('');
+  const [user, setUser] = useState('');
+  const [password, setPassword] = useState('');
+  const [deleting, setDeleting] = useState(null);
 
-  useEffect(() => {
-    fetchDatabases();
-  }, []);
-
-  const handleCopy = (text, key) => {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    if (showToast) showToast('Copied to clipboard!');
-    setTimeout(() => setCopiedKey(''), 2000);
-  };
-
-  const handleGeneratePassword = () => {
-    const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%&*';
-    let pass = '';
-    for (let i = 0; i < 16; i++) {
-      pass += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
-    setDbPassword(pass);
-  };
-
-  const handleCreateDatabase = async (e) => {
-    e.preventDefault();
-    try {
-      const res = await fetch('/api/client/databases', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          database_name: dbSuffix.trim(),
-          database_user: dbUserSuffix.trim() || dbSuffix.trim(),
-          password: dbPassword,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.message);
-
-      if (showToast) showToast(json.message);
-      setIsAddOpen(false);
-      setDbSuffix('');
-      setDbUserSuffix('');
-      setDbPassword('');
-      fetchDatabases();
-    } catch (err) {
-      if (showToast) showToast(err.message, 'error');
-    }
-  };
-
-  const handleDeleteDatabase = async (dbName) => {
-    if (!confirm(`Are you sure you want to completely DROP database '${dbName}'? ALL DATA WILL BE LOST!`)) return;
-    try {
-      const res = await fetch('/api/client/databases/delete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ database_name: dbName }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.message);
-
-      if (showToast) showToast(json.message);
-      fetchDatabases();
-    } catch (err) {
-      if (showToast) showToast(err.message, 'error');
-    }
-  };
-
-  const filtered = databases.filter(d => d.database_name.toLowerCase().includes(search.toLowerCase()));
-
-  const handleLaunchPhpMyAdmin = async (e) => {
-    if (e) e.preventDefault();
-    try {
-      const currentToken = localStorage.getItem('akpanel_client_token') || localStorage.getItem('ak_client_token');
-      const res = await fetch('/api/client/phpmyadmin/sso', {
-        headers: { 'Authorization': `Bearer ${currentToken}` }
-      });
-      const json = await res.json();
-      if (json.status && json.data && (json.data.redirect_url || json.data.url)) {
-        window.open(json.data.redirect_url || json.data.url, '_blank');
-      } else {
-        window.open('/phpmyadmin', '_blank');
-      }
-    } catch (err) {
-      window.open('/phpmyadmin', '_blank');
-    }
-  };
+  const dbs = useQuery({ queryKey: ['client', 'databases'], queryFn: () => api.get('/api/client/databases').then((r) => r.data || []) });
+  const create = useMutation({
+    mutationFn: () => api.post('/api/client/databases', { database_name: name.trim(), database_user: user.trim() || name.trim(), password }),
+    onSuccess: (r) => {
+      toast.success(r.message);
+      setAdding(false);
+      setName(''); setUser(''); setPassword('');
+      qc.invalidateQueries({ queryKey: ['client'] });
+    },
+    onError: (e) => toast.error(e.message),
+  });
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-300">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-zinc-900/60 p-6 rounded-2xl border border-zinc-800 shadow-xl backdrop-blur-xl">
-        <div className="flex items-center gap-3">
-          <div className="w-12 h-12 rounded-xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400">
-            <Database className="w-6 h-6" />
-          </div>
-          <div>
-            <h1 className="text-xl font-bold text-white tracking-tight">MySQL Databases & Users</h1>
-            <p className="text-zinc-400 text-xs mt-0.5">
-              Create isolated MariaDB databases, manage DB users, and launch phpMyAdmin with 1-click SSO.
-            </p>
-          </div>
-        </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="Databases"
+        description="MySQL / MariaDB databases for your sites. Every database gets its own user."
+        actions={
+          <>
+            <Button variant="outline" onClick={() => openPhpMyAdmin(api)}><ExternalLink />phpMyAdmin</Button>
+            <Button onClick={() => setAdding(true)}><Plus />New database</Button>
+          </>
+        }
+      />
 
-        <div className="flex items-center gap-3">
-          <Button
-            onClick={handleLaunchPhpMyAdmin}
-            className="flex items-center gap-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 font-bold text-xs h-10 px-4 rounded-xl transition"
-          >
-            <Database className="w-4 h-4" />
-            <span>Launch phpMyAdmin</span>
-            <ExternalLink className="w-3 h-3 opacity-70" />
-          </Button>
-
-          <Button
-            onClick={() => {
-              handleGeneratePassword();
-              setIsAddOpen(true);
-            }}
-            className="bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs h-10 px-4 rounded-xl shadow-lg shadow-blue-600/20 gap-1.5"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Create Database</span>
-          </Button>
-        </div>
-      </div>
-
-      {/* Databases Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {filtered.length === 0 ? (
-          <div className="col-span-2 text-center py-12 text-zinc-500 text-xs bg-zinc-900/40 border border-zinc-800 rounded-2xl">
-            No MySQL databases found. Click "Create Database" to provision one!
-          </div>
-        ) : (
-          filtered.map((db) => (
-            <Card key={db.database_name} className="bg-zinc-900/60 border-zinc-800/80 p-5 rounded-2xl backdrop-blur-xl hover:border-blue-500/40 transition group">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-center text-blue-400">
-                    <Database className="w-5 h-5" />
+      <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
+        <div>
+          {dbs.isLoading ? <Skeleton className="h-40" /> : !(dbs.data || []).length ? (
+            <EmptyState icon={Database} title="No databases yet" description="Create one for WordPress, Laravel or any app that needs MySQL." action={<Button size="sm" onClick={() => setAdding(true)}><Plus />New database</Button>} />
+          ) : (
+            <Card className="divide-y">
+              {dbs.data.map((db) => (
+                <div key={db.database_name} className="flex items-center gap-3 p-4">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border bg-muted/40"><Database className="h-5 w-5 text-muted-foreground" /></div>
+                  <div className="min-w-0 flex-1">
+                    <p className="flex items-center gap-1 font-mono text-sm font-medium">{db.database_name}<CopyButton value={db.database_name} label="Copy name" className="h-6 w-6" /></p>
+                    <p className="flex items-center gap-1 text-xs text-muted-foreground">
+                      <User className="h-3 w-3" /><span className="font-mono">{db.database_user || (db.users || [])[0] || `${username}_user`}</span>
+                      {db.size_mb ? <> · {Number(db.size_mb).toFixed(1)} MB</> : null}
+                    </p>
                   </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-white text-sm font-mono">{db.database_name}</span>
-                      <button
-                        onClick={() => handleCopy(db.database_name, `db_${db.database_name}`)}
-                        className="text-zinc-500 hover:text-zinc-300 p-0.5"
-                      >
-                        {copiedKey === `db_${db.database_name}` ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      </button>
-                    </div>
-                    <span className="text-[11px] text-zinc-400 flex items-center gap-1.5 mt-0.5">
-                      <Users className="w-3 h-3 text-zinc-500" />
-                      <span>User: <code className="text-zinc-300">{db.database_user || `${username}_user`}</code></span>
-                    </span>
-                  </div>
+                  <Badge variant="muted" className="hidden font-mono sm:inline-flex">{db.charset || 'utf8mb4'}</Badge>
+                  <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-destructive" onClick={() => setDeleting(db)} aria-label="Delete"><Trash2 className="h-4 w-4" /></Button>
                 </div>
-
-                <Button
-                  onClick={() => handleDeleteDatabase(db.database_name)}
-                  variant="ghost"
-                  size="sm"
-                  className="text-zinc-500 hover:text-rose-400 p-1.5 h-auto rounded-lg"
-                  title="Drop Database"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </Button>
-              </div>
-
-              <div className="mt-4 pt-3 border-t border-zinc-800/80 flex items-center justify-between text-xs text-zinc-400">
-                <div className="flex items-center gap-2">
-                  <Badge className="bg-zinc-800 text-zinc-300 text-[10px] font-mono">
-                    {db.charset || 'utf8mb4'}
-                  </Badge>
-                  <span className="text-[10px] font-mono text-zinc-500">Host: 127.0.0.1</span>
-                </div>
-                <button
-                  onClick={handleLaunchPhpMyAdmin}
-                  className="text-amber-400 hover:underline text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
-                >
-                  <span>Manage in phpMyAdmin</span>
-                  <ExternalLink className="w-2.5 h-2.5" />
-                </button>
-              </div>
+              ))}
             </Card>
-          ))
-        )}
+          )}
+        </div>
+        <Card className="h-fit">
+          <CardHeader className="pb-1"><CardTitle className="text-base">Connect from your app</CardTitle></CardHeader>
+          <CardContent className="divide-y">
+            <DetailRow label="Host" value="localhost" />
+            <DetailRow label="Port" value="3306" />
+            <DetailRow label="Name prefix" value={`${username}_`} />
+            <p className="pt-3 text-xs text-muted-foreground">Use <span className="font-mono">127.0.0.1</span> instead of localhost if your app insists on TCP.</p>
+          </CardContent>
+        </Card>
       </div>
 
-      {/* Modal: Create Database */}
-      <Dialog open={isAddOpen} onOpenChange={setIsAddOpen}>
-        <DialogContent className="bg-[#0f1015] border-zinc-800 text-white max-w-md rounded-2xl p-6 shadow-2xl">
+      <Dialog open={adding} onOpenChange={setAdding}>
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle className="text-lg font-bold flex items-center gap-2 text-white">
-              <Plus className="w-5 h-5 text-blue-400" />
-              <span>Create New MySQL Database & User</span>
-            </DialogTitle>
+            <DialogTitle>New database</DialogTitle>
+            <DialogDescription>Names get your account prefix automatically. Save the password — it is not shown again.</DialogDescription>
           </DialogHeader>
-
-          <form onSubmit={handleCreateDatabase} className="space-y-4 mt-2">
-            <div>
-              <label className="text-xs font-semibold text-zinc-300 block mb-1">Database Name</label>
-              <div className="flex items-center">
-                <span className="bg-zinc-900 border border-r-0 border-zinc-800 text-zinc-400 text-xs px-3 h-10 flex items-center rounded-l-xl font-mono">
-                  {username}_
-                </span>
-                <Input
-                  value={dbSuffix}
-                  onChange={(e) => setDbSuffix(e.target.value)}
-                  placeholder="dbname"
-                  className="bg-zinc-950 border-zinc-800 text-xs rounded-l-none rounded-r-xl font-mono h-10"
-                  required
-                />
+          <form onSubmit={(e) => { e.preventDefault(); create.mutate(); }} className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="db-name">Database name</Label>
+              <div className="flex items-center rounded-md border focus-within:ring-1 focus-within:ring-ring">
+                <span className="pl-3 font-mono text-sm text-muted-foreground">{username}_</span>
+                <input id="db-name" value={name} onChange={(e) => setName(ident(e.target.value))} className="h-9 min-w-0 flex-1 bg-transparent pr-3 font-mono text-sm outline-none" placeholder="shop" required autoFocus />
               </div>
             </div>
-
-            <div>
-              <label className="text-xs font-semibold text-zinc-300 block mb-1">Database User (Optional Suffix)</label>
-              <div className="flex items-center">
-                <span className="bg-zinc-900 border border-r-0 border-zinc-800 text-zinc-400 text-xs px-3 h-10 flex items-center rounded-l-xl font-mono">
-                  {username}_
-                </span>
-                <Input
-                  value={dbUserSuffix}
-                  onChange={(e) => setDbUserSuffix(e.target.value)}
-                  placeholder="user (defaults to dbname)"
-                  className="bg-zinc-950 border-zinc-800 text-xs rounded-l-none rounded-r-xl font-mono h-10"
-                />
+            <div className="space-y-1.5">
+              <Label htmlFor="db-user">User</Label>
+              <div className="flex items-center rounded-md border focus-within:ring-1 focus-within:ring-ring">
+                <span className="pl-3 font-mono text-sm text-muted-foreground">{username}_</span>
+                <input id="db-user" value={user} onChange={(e) => setUser(ident(e.target.value))} className="h-9 min-w-0 flex-1 bg-transparent pr-3 font-mono text-sm outline-none" placeholder={name || 'same as the database'} />
               </div>
             </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-semibold text-zinc-300 block">Password</label>
-                <button
-                  type="button"
-                  onClick={handleGeneratePassword}
-                  className="text-[11px] text-blue-400 hover:underline font-semibold"
-                >
-                  Generate Strong
-                </button>
-              </div>
-              <Input
-                value={dbPassword}
-                onChange={(e) => setDbPassword(e.target.value)}
-                placeholder="Database Password"
-                className="bg-zinc-950 border-zinc-800 text-xs rounded-xl font-mono h-10"
-                required
-              />
+            <div className="space-y-1.5">
+              <Label htmlFor="db-pass">Password</Label>
+              <PasswordInput id="db-pass" value={password} onChange={setPassword} required />
             </div>
-
             <DialogFooter className="pt-2">
-              <Button type="button" variant="ghost" onClick={() => setIsAddOpen(false)} className="rounded-xl text-xs">
-                Cancel
-              </Button>
-              <Button type="submit" className="bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs px-5 rounded-xl shadow-lg shadow-blue-600/20">
-                Provision Database
-              </Button>
+              <Button type="button" variant="outline" onClick={() => setAdding(false)}>Cancel</Button>
+              <Button type="submit" disabled={create.isPending || !name || password.length < 8}>{create.isPending && <Loader2 className="animate-spin" />}Create database</Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={!!deleting}
+        onOpenChange={(v) => !v && setDeleting(null)}
+        title={`Delete ${deleting?.database_name}?`}
+        description="All tables and data in it are deleted permanently."
+        confirmText={deleting?.database_name}
+        actionLabel="Delete database"
+        onConfirm={async () => {
+          try { const r = await api.post('/api/client/databases/delete', { database_name: deleting.database_name }); toast.success(r.message); qc.invalidateQueries({ queryKey: ['client'] }); } catch (e) { toast.error(e.message); }
+          setDeleting(null);
+        }}
+      />
     </div>
   );
 }
