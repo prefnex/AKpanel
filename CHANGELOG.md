@@ -4,6 +4,11 @@ All notable changes to AKpanel are listed here. Versions follow [Semantic Versio
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-11-28
+
+Backups, per-site PHP, a redesigned client portal, and fixes found on a fresh Ubuntu 26.04 VPS
+(webmail, mail logins, FTP, phpMyAdmin, certificates). Install on a clean VPS.
+
 ### Changed
 - **PHP now comes from packages.sury.org on Ubuntu and Debian.** The Launchpad PPA
   (`ppa:ondrej/php`) is frozen and never got Ubuntu 26.04 builds, which is why 26.04 servers
