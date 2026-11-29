@@ -3,9 +3,10 @@ package services
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"os/user"
-	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"goravel/app/paths"
@@ -35,8 +36,14 @@ func AccountIssues(u UserAccount) []string {
 		}
 	}
 	if v := u.PHPVersion; v != "" && paths.PHPFPMInstalled(v) {
-		if _, err := os.Stat(filepath.Join("/etc/php", v, "fpm/pool.d", u.Username+".conf")); err != nil {
+		_, errNew := os.Stat(paths.AccountFPMConf(v, u.Username))
+		_, errOld := os.Stat(paths.LegacyAccountPoolFile(v, u.Username))
+		if errNew != nil && errOld != nil {
 			issues = append(issues, fmt.Sprintf("PHP %s pool is missing", v))
+		} else if errNew == nil && systemdAvailable() {
+			if out, _ := exec.Command("systemctl", "is-active", AccountFPMUnit(v, u.Username)).Output(); strings.TrimSpace(string(out)) != "active" {
+				issues = append(issues, fmt.Sprintf("PHP %s service for this account is not running", v))
+			}
 		}
 	}
 	return issues

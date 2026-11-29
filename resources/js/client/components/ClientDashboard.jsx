@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { motion } from 'motion/react';
 import {
   ArchiveRestore, ArrowUpRight, Clock, Code2, Database, ExternalLink, FolderTree, Globe, HardDrive, Mail, Network,
-  Server, ShieldCheck, Activity,
+  Server, ShieldCheck, Activity, Cpu,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -98,8 +98,21 @@ export default function ClientDashboard({ stats }) {
             <CardContent className="space-y-3">
               <div><p className="mb-1 text-xs text-muted-foreground">Databases</p><UsageBar used={s.databases_used || 0} total={s.max_databases || 0} /></div>
               <div><p className="mb-1 text-xs text-muted-foreground">FTP accounts</p><UsageBar used={s.ftp_used || 0} total={s.max_ftp || 0} /></div>
-              <div><p className="mb-1 text-xs text-muted-foreground">Domains</p><UsageBar used={s.domains_used || 0} total={s.max_domains || 0} /></div>
-              {s.ram_limit_mb > 0 && <p className="text-xs text-muted-foreground">PHP memory cap: <span className="font-medium text-foreground">{s.ram_limit_mb} MB</span></p>}
+              <div><p className="mb-1 text-xs text-muted-foreground">Files (inodes)</p><UsageBar used={s.inodes_used || 0} total={s.inodes_limit || 0} /></div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="flex items-center gap-2 text-base"><Cpu className="h-4 w-4" />Resources</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div><p className="mb-1 text-xs text-muted-foreground">Memory in use (all your PHP and processes)</p><UsageBar used={s.memory_used_mb || 0} total={s.memory_mb || 0} unit="MB" /></div>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="rounded-md border p-2"><p className="text-muted-foreground">CPU</p><p className="font-medium">{s.cpu_percent ? `${s.cpu_percent}% (${(s.cpu_percent / 100).toFixed(s.cpu_percent % 100 ? 1 : 0)} core)` : 'No cap'}</p></div>
+                <div className="rounded-md border p-2"><p className="text-muted-foreground">Processes</p><p className="font-medium">{s.max_processes || 'No cap'}</p></div>
+                <div className="rounded-md border p-2"><p className="text-muted-foreground">PHP per request</p><p className="font-medium">{s.ram_limit_mb ? `${s.ram_limit_mb} MB` : 'No cap'}</p></div>
+                <div className="rounded-md border p-2"><p className="text-muted-foreground">Disk I/O</p><p className="font-medium">{s.io_mbps ? `${s.io_mbps} MB/s` : 'No cap'}</p></div>
+              </div>
             </CardContent>
           </Card>
           <Card>

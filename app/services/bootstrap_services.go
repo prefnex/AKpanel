@@ -146,6 +146,18 @@ func RepairOnBoot() {
 		// Migrates servers off the frozen ondrej PPA and picks up new sury releases daily.
 		{"php repository watch", func() { NewPHPManagerService().WatchPHPRepository() }},
 		{"backup scheduler", StartBackupScheduler},
+		{"phpmyadmin config", func() {
+			if _, err := os.Stat("/usr/share/phpmyadmin"); err == nil {
+				NewDatabaseService().EnsurePhpMyAdminSetup()
+			}
+		}},
+		// Re-renders cpanel./webmail./… vhosts so template fixes (upload size, streaming)
+		// reach servers installed by an older release. nginx -t gates it; failures roll back.
+		{"panel service vhosts", func() {
+			if _, err := GetWebStack().RebuildServices(); err != nil {
+				log.Printf("⚠️ [AKpanel] boot repair: service vhosts: %v", err)
+			}
+		}},
 		{"postfix identity", func() { GetMailAuthService().EnsureMailIdentity() }},
 		{"dkim key repair", func() {
 			if repaired := NewDNSService().RepairDKIMKeys(); len(repaired) > 0 {
@@ -162,6 +174,17 @@ func RepairOnBoot() {
 			}
 			ftp.EnsurePassiveFirewall()
 			ftp.EnsureBruteForceProtection()
+		}},
+		// Resolve package/override limits for every account and apply them: resource slices,
+		// per-account PHP-FPM masters (accounts from older panels move out of the shared
+		// pool.d here), ulimits and quotas. Then keep measuring usage.
+		{"account limits", func() {
+			for _, u := range NewUserAccountService().ListUsersNoRefresh() {
+				if err := ApplyAccountLimits(u.Username); err != nil {
+					log.Printf("⚠️ [AKpanel] boot repair: limits for %s: %v", u.Username, err)
+				}
+			}
+			StartAccountEnforcer()
 		}},
 	}
 

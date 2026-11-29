@@ -374,3 +374,39 @@ func (c *UsersController) Destroy(ctx goravelhttp.Context) goravelhttp.Response 
 		"message": "User account and home directory deleted successfully!",
 	})
 }
+
+// Limits returns an account's own overrides, its package's values, what is in force and
+// live usage (GET /api/users/limits?username=).
+func (c *UsersController) Limits(ctx goravelhttp.Context) goravelhttp.Response {
+	username := ctx.Request().Input("username")
+	u, err := c.userAccountService.GetUser(username)
+	if err != nil {
+		return ctx.Response().Status(404).Json(goravelhttp.Json{"status": "error", "message": err.Error()})
+	}
+	var pkg *services.HostingPackage
+	if u.PackageID != "" {
+		pkg, _ = services.NewPackagesService().GetPackage(u.PackageID)
+	}
+	return ctx.Response().Success().Json(goravelhttp.Json{
+		"status":    "success",
+		"overrides": u.Overrides,
+		"package":   services.PackageLimits(pkg),
+		"effective": services.ResolveAccountLimits(u),
+		"usage": goravelhttp.Json{
+			"disk_mb": u.DiskUsedMB, "inodes": u.InodesUsed, "bandwidth_mb": u.BandwidthUsedMB,
+			"checked_at": u.UsageCheckedAt, "resources": services.ReadAccountResourceUsage(username),
+		},
+		"status_info": goravelhttp.Json{"status": u.Status, "kind": u.SuspendKind, "reason": u.SuspendedReason},
+	})
+}
+
+// Recheck measures an account's usage now and applies limit suspensions (POST).
+func (c *UsersController) Recheck(ctx goravelhttp.Context) goravelhttp.Response {
+	username := ctx.Request().Input("username")
+	if _, err := c.userAccountService.GetUser(username); err != nil {
+		return ctx.Response().Status(404).Json(goravelhttp.Json{"status": "error", "message": err.Error()})
+	}
+	services.RemeasureAccount(username)
+	u, _ := c.userAccountService.GetUser(username)
+	return ctx.Response().Success().Json(goravelhttp.Json{"status": "success", "message": "Usage measured", "data": u})
+}

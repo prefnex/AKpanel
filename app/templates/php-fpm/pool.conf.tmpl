@@ -1,7 +1,8 @@
 {{- /*
-  AKpanel PHP-FPM pool for one hosting account (/etc/php/<version>/fpm/pool.d/<user>.conf).
-  .PM is the Main Conf pool mode: ondemand | dynamic | static. .MaxChildren and .MemoryMB come
-  from the account's package.
+  AKpanel PHP-FPM pool for one hosting account (inside /etc/akpanel/fpm/<version>/<user>.conf,
+  the account's own FPM master).
+  .PM is the Main Conf pool mode: ondemand | dynamic | static. .MaxChildren and .MemoryLimit come
+  from the account's limits (package or override).
 */ -}}
 ; Managed by AKpanel (template php-fpm/pool.conf.tmpl) — changes here are overwritten.
 [{{.Username}}]
@@ -31,4 +32,4 @@ chdir = /
 
 php_admin_value[open_basedir] = {{.HomeDir}}/:/tmp/
 php_admin_value[disable_functions] = exec,passthru,shell_exec,system,proc_open,popen
-php_admin_value[memory_limit] = {{.MemoryMB}}M
+php_admin_value[memory_limit] = {{.MemoryLimit}}

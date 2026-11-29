@@ -25,8 +25,10 @@ import {
   Sliders,
   Settings,
   Edit2,
+  Gauge,
   Zap
 } from 'lucide-react';
+import AccountLimitsDialog from './users/AccountLimitsDialog';
 import { Card } from './ui/card';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -48,6 +50,7 @@ export default function UsersManager({ showToast }) {
   const [selectedUser, setSelectedUser] = useState(null);
   const [newPassword, setNewPassword] = useState('');
   const [targetPackage, setTargetPackage] = useState('');
+  const [limitsUser, setLimitsUser] = useState(null);
 
   // Create Form State (Matching Screenshot 3)
   const [formData, setFormData] = useState({
@@ -733,6 +736,15 @@ export default function UsersManager({ showToast }) {
                             <Wrench className="w-3.5 h-3.5" />
                           </button>
 
+                          {/* Resource limits (package or per-account override) */}
+                          <button
+                            onClick={() => setLimitsUser({ ...u })}
+                            className="p-1.5 rounded-lg text-zinc-400 hover:text-amber-400 hover:bg-zinc-800 transition"
+                            title="Limits: disk, RAM, CPU, processes, counts"
+                          >
+                            <Gauge className="w-3.5 h-3.5" />
+                          </button>
+
                           {/* Edit Full User Settings */}
                           <button
                             onClick={() => {
@@ -911,41 +923,9 @@ export default function UsersManager({ showToast }) {
               </div>
             </div>
 
-            {/* Resource Limits (Inode, Process limit, Open files) */}
-            <div className="grid grid-cols-3 gap-3 pt-1">
-              <div className="space-y-1">
-                <label className="font-bold text-zinc-300">Inode:</label>
-                <Input
-                  type="number"
-                  value={formData.inode_limit}
-                  onChange={(e) => setFormData(prev => ({ ...prev, inode_limit: parseInt(e.target.value) || 0 }))}
-                  className="bg-zinc-950 border-zinc-800 rounded-xl text-xs font-mono text-white"
-                />
-                <span className="text-[10px] text-rose-400/80 block">0 for unlimited</span>
-              </div>
-
-              <div className="space-y-1">
-                <label className="font-bold text-zinc-300">Process limit:</label>
-                <Input
-                  type="number"
-                  value={formData.process_limit}
-                  onChange={(e) => setFormData(prev => ({ ...prev, process_limit: parseInt(e.target.value) || 40 }))}
-                  className="bg-zinc-950 border-zinc-800 rounded-xl text-xs font-mono text-white"
-                />
-                <span className="text-[10px] text-rose-400/80 block">Limit number of processes</span>
-              </div>
-
-              <div className="space-y-1">
-                <label className="font-bold text-zinc-300">Open files:</label>
-                <Input
-                  type="number"
-                  value={formData.open_files_limit}
-                  onChange={(e) => setFormData(prev => ({ ...prev, open_files_limit: parseInt(e.target.value) || 200 }))}
-                  className="bg-zinc-950 border-zinc-800 rounded-xl text-xs font-mono text-white"
-                />
-                <span className="text-[10px] text-rose-400/80 block">Limit open files (nofile)</span>
-              </div>
-            </div>
+            <p className="pt-1 text-[11px] text-zinc-400">
+              Disk, RAM, CPU, process and file limits come from the package. Override them per account afterwards with the <span className="font-semibold text-zinc-200">Limits</span> button.
+            </p>
 
             {/* Additional Options */}
             <div className="space-y-2 pt-2 border-t border-zinc-800/60">
@@ -1076,11 +1056,6 @@ export default function UsersManager({ showToast }) {
                   email: selectedUser.email,
                   ip_address: selectedUser.ip_address,
                   package_id: selectedUser.package_id,
-                  disk_quota_mb: selectedUser.disk_quota_mb,
-                  bandwidth_limit_mb: selectedUser.bandwidth_limit_mb,
-                  inodes_limit: selectedUser.inodes_limit,
-                  max_processes: selectedUser.max_processes,
-                  open_files_limit: selectedUser.open_files_limit,
                   shell_access: selectedUser.shell_access,
                   autossl: selectedUser.autossl,
                   is_reseller: selectedUser.is_reseller,
@@ -1136,45 +1111,15 @@ export default function UsersManager({ showToast }) {
               </div>
 
               <div>
-                <label className="font-bold text-zinc-300 block mb-1">Disk Quota (MB, 0=∞)</label>
-                <Input
-                  type="number"
-                  value={selectedUser?.disk_quota_mb || 0}
-                  onChange={(e) => setSelectedUser(prev => ({ ...prev, disk_quota_mb: parseInt(e.target.value) || 0 }))}
-                  className="bg-zinc-950 border-zinc-800 rounded-xl text-xs font-mono text-white h-9"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label className="font-bold text-zinc-300 block mb-1">Inodes Limit</label>
-                <Input
-                  type="number"
-                  value={selectedUser?.inodes_limit || 0}
-                  onChange={(e) => setSelectedUser(prev => ({ ...prev, inodes_limit: parseInt(e.target.value) || 0 }))}
-                  className="bg-zinc-950 border-zinc-800 rounded-xl text-xs font-mono text-white h-9"
-                />
-              </div>
-
-              <div>
-                <label className="font-bold text-zinc-300 block mb-1">Max Processes</label>
-                <Input
-                  type="number"
-                  value={selectedUser?.max_processes || 40}
-                  onChange={(e) => setSelectedUser(prev => ({ ...prev, max_processes: parseInt(e.target.value) || 40 }))}
-                  className="bg-zinc-950 border-zinc-800 rounded-xl text-xs font-mono text-white h-9"
-                />
-              </div>
-
-              <div>
-                <label className="font-bold text-zinc-300 block mb-1">Open Files (nofile)</label>
-                <Input
-                  type="number"
-                  value={selectedUser?.open_files_limit || 200}
-                  onChange={(e) => setSelectedUser(prev => ({ ...prev, open_files_limit: parseInt(e.target.value) || 200 }))}
-                  className="bg-zinc-950 border-zinc-800 rounded-xl text-xs font-mono text-white h-9"
-                />
+                <label className="font-bold text-zinc-300 block mb-1">Resource limits</label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-9 w-full justify-start text-xs"
+                  onClick={() => { setIsPkgModalOpen(false); setLimitsUser({ ...selectedUser }); }}
+                >
+                  <Gauge className="w-3.5 h-3.5" />Disk, RAM, CPU and counts…
+                </Button>
               </div>
             </div>
 
@@ -1333,6 +1278,12 @@ export default function UsersManager({ showToast }) {
           </form>
         </DialogContent>
       </Dialog>
+      <AccountLimitsDialog
+        user={limitsUser}
+        open={!!limitsUser}
+        onOpenChange={(o) => !o && setLimitsUser(null)}
+        onSaved={() => fetchUsers()}
+      />
     </div>
   );
 }

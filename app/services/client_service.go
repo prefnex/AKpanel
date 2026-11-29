@@ -44,8 +44,19 @@ type ClientDashboardStats struct {
 	FTPUsed          int      `json:"ftp_used"`
 	MaxFTP           int      `json:"max_ftp"`
 	PHPVersion       string   `json:"php_version"`
-	RAMLimitMB       int      `json:"ram_limit_mb"`
+	RAMLimitMB       int      `json:"ram_limit_mb"` // PHP memory_limit per request
+	MemoryMB         int      `json:"memory_mb"`    // RAM for the whole account (0 = unlimited)
+	MemoryUsedMB     int      `json:"memory_used_mb"`
+	CPUPercent       int      `json:"cpu_percent"`
+	IOMBps           int      `json:"io_mbps"`
+	MaxProcesses     int      `json:"max_processes"`
+	InodesUsed       int      `json:"inodes_used"`
+	InodesLimit      int      `json:"inodes_limit"`
 	AutoSSL          bool     `json:"autossl"`
+	Status           string   `json:"status"`
+	SuspendKind      string   `json:"suspend_kind"`
+	SuspendedReason  string   `json:"suspended_reason"`
+	UsageCheckedAt   string   `json:"usage_checked_at"`
 }
 
 type ClientWebsite struct {
@@ -57,24 +68,6 @@ type ClientWebsite struct {
 	SSLEnabled  bool   `json:"ssl_enabled"`
 	ForceHTTPS  bool   `json:"force_https"`
 	CreatedAt   string `json:"created_at"`
-}
-
-type ClientDatabaseItem struct {
-	DatabaseName string   `json:"database_name"`
-	DatabaseUser string   `json:"database_user"`
-	SizeMB       float64  `json:"size_mb"`
-	Charset      string   `json:"charset"`
-	Users        []string `json:"users"`
-}
-
-type ClientDatabaseRecord struct {
-	DatabaseName string   `json:"database_name"`
-	DatabaseUser string   `json:"database_user"`
-	OwnerUser    string   `json:"owner_user"`
-	SizeMB       float64  `json:"size_mb"`
-	Charset      string   `json:"charset"`
-	Users        []string `json:"users"`
-	CreatedAt    string   `json:"created_at"`
 }
 
 type ClientEmailAccount struct {
@@ -183,89 +176,59 @@ func (c *ClientService) resolveJailPath(username, reqPath string) (string, error
 	return fullPath, nil
 }
 
-// GetDashboardStats aggregates all live usage for the specific client user
+// GetDashboardStats returns the account's usage against its limits. Disk, inode and
+// traffic numbers are the enforcer's last measurement (a few minutes old at most), so the
+// dashboard never walks the home directory on a page load.
 func (c *ClientService) GetDashboardStats(username string) (*ClientDashboardStats, error) {
 	user := c.findUser(username)
 	if user == nil {
-		user = &UserAccount{
-			Username:         username,
-			Email:            "admin@" + username + ".local",
-			MainDomain:       username + ".local",
-			PackageName:      "Unlimited Enterprise",
-			DiskQuotaMB:      100000,
-			BandwidthLimitMB: 1000000,
-			MaxDomains:       100,
-			MaxDatabases:     100,
-			PHPVersion:       paths.DefaultPHPVersion(),
-			RAMLimitMB:       2048,
+		return nil, fmt.Errorf("account %q not found", username)
+	}
+	if user.UsageCheckedAt == "" {
+		RemeasureAccount(username)
+		if u := c.findUser(username); u != nil {
+			user = u
 		}
 	}
-
-	// 1. Real Disk Usage for /home/<username>
-	userHome := fmt.Sprintf("/home/%s", username)
-	if _, err := os.Stat(userHome); os.IsNotExist(err) {
-		userHome = filepath.Join("/var/www/sites", username)
-	}
-	diskMB := 2
-	if out, err := exec.Command("bash", "-c", fmt.Sprintf("du -sm %s 2>/dev/null | awk '{print $1}'", userHome)).Output(); err == nil {
-		if val, err := strconv.Atoi(strings.TrimSpace(string(out))); err == nil && val > 0 {
-			diskMB = val
-		}
+	lim := ResolveAccountLimits(user)
+	userHome := strings.TrimSpace(user.HomeDir)
+	if userHome == "" {
+		userHome = paths.UserHome(username)
 	}
 
-	// 2. Count Domains owned by user
 	domains, _ := c.GetWebsites(username)
 	domainsCount := len(domains)
 	if domainsCount == 0 && user.MainDomain != "" {
 		domainsCount = 1
 	}
-
-	// 3. Count Databases owned by user
 	dbs, _ := c.GetDatabases(username)
-	dbsCount := len(dbs)
-
-	// 4. Count Emails for user domains
 	emails, _ := c.GetEmails(username)
-	emailsCount := len(emails)
-
-	// 5. Count FTP Accounts
-	ftpList, _ := c.ListFTPUsers(username)
 	ftpCount := 0
-	if ftpList != nil {
+	if ftpList, _ := c.ListFTPUsers(username); ftpList != nil {
 		ftpCount = len(ftpList.Users)
 	}
 
-	// 6. Get Server IP & Nameservers
-	serverIP := "127.0.0.1"
-	if ipOut, err := exec.Command("bash", "-c", "hostname -I 2>/dev/null | awk '{print $1}'").Output(); err == nil {
-		if t := strings.TrimSpace(string(ipOut)); t != "" {
-			serverIP = t
-		}
+	serverIP := strings.TrimSpace(user.IPAddress)
+	if serverIP == "" {
+		serverIP = NewDNSService().GetSystemIPv4()
 	}
 	hostname, _ := os.Hostname()
-	ns1 := "ns1." + hostname
-	ns2 := "ns2." + hostname
-
-	quotaMB := user.DiskQuotaMB
-	if quotaMB <= 0 {
-		quotaMB = 10000
+	nameservers := []string{"ns1." + hostname, "ns2." + hostname}
+	if st := NewDNSService().GetSettings(); st.PrimaryNS != "" {
+		nameservers = []string{strings.TrimSuffix(st.PrimaryNS, "."), strings.TrimSuffix(st.SecondaryNS, ".")}
 	}
 
-	bwLimitMB := user.BandwidthLimitMB
-	if bwLimitMB <= 0 {
-		bwLimitMB = 100000
+	pct := func(used, limit int) float64 {
+		if limit <= 0 {
+			return 0
+		}
+		p := float64(used) / float64(limit) * 100
+		if p > 100 {
+			p = 100
+		}
+		return float64(int(p*10)) / 10
 	}
-
-	diskPct := float64(diskMB) / float64(quotaMB) * 100
-	if diskPct > 100 {
-		diskPct = 100
-	}
-
-	bwUsedMB := user.BandwidthUsedMB
-	if bwUsedMB == 0 {
-		bwUsedMB = 128
-	}
-	bwPct := float64(bwUsedMB) / float64(bwLimitMB) * 100
+	res := ReadAccountResourceUsage(username)
 
 	return &ClientDashboardStats{
 		Username:         user.Username,
@@ -276,24 +239,35 @@ func (c *ClientService) GetDashboardStats(username string) (*ClientDashboardStat
 		ServerIP:         serverIP,
 		Hostname:         hostname,
 		HomeDir:          userHome,
-		Nameservers:      []string{ns1, ns2},
-		DiskUsedMB:       diskMB,
-		DiskQuotaMB:      quotaMB,
-		DiskPct:          float64(int(diskPct*10)) / 10,
-		BandwidthUsedMB:  bwUsedMB,
-		BandwidthLimitMB: bwLimitMB,
-		BandwidthPct:     float64(int(bwPct*10)) / 10,
-		DatabasesUsed:    dbsCount,
-		MaxDatabases:     10,
+		Nameservers:      nameservers,
+		DiskUsedMB:       user.DiskUsedMB,
+		DiskQuotaMB:      lim.DiskQuotaMB,
+		DiskPct:          pct(user.DiskUsedMB, lim.DiskQuotaMB),
+		InodesUsed:       user.InodesUsed,
+		InodesLimit:      lim.Inodes,
+		BandwidthUsedMB:  user.BandwidthUsedMB,
+		BandwidthLimitMB: lim.BandwidthMB,
+		BandwidthPct:     pct(user.BandwidthUsedMB, lim.BandwidthMB),
+		DatabasesUsed:    len(dbs),
+		MaxDatabases:     lim.MaxDatabases,
 		DomainsUsed:      domainsCount,
-		MaxDomains:       10,
-		EmailsUsed:       emailsCount,
-		MaxEmails:        10,
+		MaxDomains:       lim.MaxDomains,
+		EmailsUsed:       len(emails),
+		MaxEmails:        lim.MaxEmails,
 		FTPUsed:          ftpCount,
-		MaxFTP:           5,
+		MaxFTP:           lim.MaxFTP,
 		PHPVersion:       paths.DetectInstalledPHPVersion(user.PHPVersion),
-		RAMLimitMB:       2048,
-		AutoSSL:          true,
+		RAMLimitMB:       lim.PHPMemoryMB,
+		MemoryMB:         lim.MemoryMB,
+		MemoryUsedMB:     res.MemoryMB,
+		CPUPercent:       lim.CPUPercent,
+		IOMBps:           lim.IOMBps,
+		MaxProcesses:     lim.MaxProcesses,
+		AutoSSL:          user.AutoSSL,
+		Status:           user.Status,
+		SuspendKind:      user.SuspendKind,
+		SuspendedReason:  user.SuspendedReason,
+		UsageCheckedAt:   user.UsageCheckedAt,
 	}, nil
 }
 
@@ -438,6 +412,11 @@ func (c *ClientService) CreateWebsite(username, domain, phpVersion string) error
 	domain = strings.TrimSpace(strings.ToLower(domain))
 	if domain == "" {
 		return fmt.Errorf("domain name cannot be empty")
+	}
+	if sites, _ := c.GetWebsites(username); true {
+		if err := CheckCountLimit(username, "domains", len(sites)); err != nil {
+			return err
+		}
 	}
 
 	baseHome := fmt.Sprintf("/home/%s", username)
@@ -631,131 +610,24 @@ func (c *ClientService) UpdateDNSRecord(username, domain string, index int, name
 	})
 }
 
-func (c *ClientService) readClientDatabases() []ClientDatabaseRecord {
-	filePath := "/etc/akpanel/client_databases.json"
-	content, err := os.ReadFile(filePath)
+// GetDatabases returns the account's databases (straight from MariaDB).
+func (c *ClientService) GetDatabases(username string) ([]ClientDatabase, error) {
+	ov, err := MySQLAccountOverview(username)
 	if err != nil {
-		return []ClientDatabaseRecord{}
+		return nil, err
 	}
-	var list []ClientDatabaseRecord
-	_ = json.Unmarshal(content, &list)
-	return list
+	return ov.Databases, nil
 }
 
-func (c *ClientService) writeClientDatabases(list []ClientDatabaseRecord) error {
-	_ = os.MkdirAll("/etc/akpanel", 0755)
-	bytes, err := json.MarshalIndent(list, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile("/etc/akpanel/client_databases.json", bytes, 0600)
-}
-
-// GetDatabases returns databases owned by client
-func (c *ClientService) GetDatabases(username string) ([]ClientDatabaseItem, error) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-
-	stored := c.readClientDatabases()
-	var items []ClientDatabaseItem
-	for _, rec := range stored {
-		if rec.OwnerUser == username {
-			items = append(items, ClientDatabaseItem{
-				DatabaseName: rec.DatabaseName,
-				DatabaseUser: rec.DatabaseUser,
-				SizeMB:       rec.SizeMB,
-				Charset:      rec.Charset,
-				Users:        rec.Users,
-			})
-		}
-	}
-	return items, nil
-}
-
-// CreateDatabase provisions a database with client prefix
+// CreateDatabase creates <account>_<suffix> and, when a user is named, gives it ALL on it.
 func (c *ClientService) CreateDatabase(username, dbSuffix, dbUserSuffix, dbPassword string) error {
-	dbSuffix = strings.TrimSpace(dbSuffix)
-	if dbSuffix == "" {
-		return fmt.Errorf("database name cannot be empty")
-	}
-
-	dbUserSuffix = strings.TrimSpace(dbUserSuffix)
-	if dbUserSuffix == "" {
-		dbUserSuffix = "user"
-	}
-	dbName := fmt.Sprintf("%s_%s", username, dbSuffix)
-	dbUser := fmt.Sprintf("%s_%s", username, dbUserSuffix)
-	if !IsValidMySQLIdent(dbName) || !IsValidMySQLIdent(dbUser) || len(dbUser) > 80 {
-		return fmt.Errorf("database and user names may only contain letters, digits and underscores (max 64 characters)")
-	}
-	if len(dbPassword) < 8 {
-		return fmt.Errorf("database password must be at least 8 characters")
-	}
-	escPass := MySQLEscape(dbPassword)
-
-	sql := fmt.Sprintf(
-		"CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n"+
-			"CREATE USER IF NOT EXISTS '%s'@'localhost' IDENTIFIED BY '%s';\n"+
-			"CREATE USER IF NOT EXISTS '%s'@'127.0.0.1' IDENTIFIED BY '%s';\n"+
-			"GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'localhost';\n"+
-			"GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'127.0.0.1';\n"+
-			"FLUSH PRIVILEGES;",
-		dbName, dbUser, escPass, dbUser, escPass, dbName, dbUser, dbName, dbUser)
-
-	if err := ExecMySQL(sql); err != nil {
-		return fmt.Errorf("failed to create database: %w", err)
-	}
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	stored := c.readClientDatabases()
-	exists := false
-	for _, r := range stored {
-		if r.DatabaseName == dbName {
-			exists = true
-			break
-		}
-	}
-
-	if !exists {
-		stored = append(stored, ClientDatabaseRecord{
-			DatabaseName: dbName,
-			DatabaseUser: dbUser,
-			OwnerUser:    username,
-			SizeMB:       0.1,
-			Charset:      "utf8mb4",
-			Users:        []string{dbUser},
-			CreatedAt:    time.Now().Format("2006-01-02 15:04:05"),
-		})
-		_ = c.writeClientDatabases(stored)
-	}
-
-	return nil
+	_, err := CreateAccountDatabase(username, dbSuffix, dbUserSuffix, dbPassword, nil)
+	return err
 }
 
-// DeleteDatabase removes a client database
+// DeleteDatabase drops one of the account's databases.
 func (c *ClientService) DeleteDatabase(username, dbName string) error {
-	if !strings.HasPrefix(dbName, username+"_") || !IsValidMySQLIdent(dbName) {
-		return fmt.Errorf("unauthorized: cannot delete database outside your account namespace")
-	}
-
-	if err := ExecMySQL(fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;", dbName)); err != nil {
-		return fmt.Errorf("failed to drop database: %w", err)
-	}
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	stored := c.readClientDatabases()
-	var updated []ClientDatabaseRecord
-	for _, r := range stored {
-		if r.DatabaseName != dbName {
-			updated = append(updated, r)
-		}
-	}
-	_ = c.writeClientDatabases(updated)
-	return nil
+	return DeleteAccountDatabase(username, dbName)
 }
 
 // =========================================================================
@@ -859,6 +731,11 @@ func (c *ClientService) CreateFTPUser(username, ftpUser, ftpPass, subDir string,
 	if ftpUser == "" || ftpPass == "" {
 		return fmt.Errorf("FTP username and password are required")
 	}
+	if list, _ := c.ListFTPUsers(username); list != nil {
+		if err := CheckCountLimit(username, "ftp", len(list.Users)); err != nil {
+			return err
+		}
+	}
 
 	fullFTPUser := fmt.Sprintf("%s_%s", username, ftpUser)
 	if strings.Contains(ftpUser, username+"_") {
@@ -913,14 +790,7 @@ func (c *ClientService) PurgeAccount(username string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	var dbs []ClientDatabaseRecord
-	for _, r := range c.readClientDatabases() {
-		if r.OwnerUser != username {
-			dbs = append(dbs, r)
-		}
-	}
-	_ = c.writeClientDatabases(dbs)
-
+	_ = os.Remove("/etc/akpanel/client_databases.json") // replaced by MariaDB itself
 	var ftp []ClientFTPUser
 	for _, u := range c.readFTPUsers() {
 		if u.OwnerUser == username {
@@ -1092,23 +962,17 @@ func (c *ClientService) ToggleCronJob(username, cronID string) error {
 
 func (c *ClientService) GetPHPConfig(username string) (map[string]any, error) {
 	user := c.findUser(username)
-	ramCap := 256
-	children := 5
+	lim := ResolveAccountLimits(user)
+	ramCap, children := lim.PHPMemoryMB, lim.MaxPHPChildren
 	version := paths.DefaultPHPVersion()
 	if user != nil {
 		version = paths.DetectInstalledPHPVersion(user.PHPVersion)
-		if user.RAMLimitMB > 0 {
-			ramCap = user.RAMLimitMB
-		}
-		if user.PackageID != "" {
-			if pkg, err := NewPackagesService().GetPackage(user.PackageID); err == nil && pkg != nil {
-				ramCap = pkg.EffectiveRAMLimitMB()
-				children = pkg.EffectiveMaxPHPChildren()
-			}
-		}
 	}
 
-	memoryLimit := fmt.Sprintf("%dM", ramCap)
+	memoryLimit := "-1"
+	if ramCap > 0 {
+		memoryLimit = fmt.Sprintf("%dM", ramCap)
+	}
 	uploadMax := "64M"
 	maxExec := 300
 	sites, _ := c.GetWebsites(username)
@@ -1131,10 +995,13 @@ func (c *ClientService) GetPHPConfig(username string) (map[string]any, error) {
 		}
 	}
 
-	memMB := ParsePHPMemoryMB(memoryLimit)
-	if memMB > ramCap {
-		memMB = ramCap
+	// memory_limit is set by the plan (php_admin_value in the account pool); a .user.ini line
+	// cannot change it, so report what is actually in force.
+	memMB := ramCap
+	if ramCap > 0 {
 		memoryLimit = fmt.Sprintf("%dM", ramCap)
+	} else {
+		memoryLimit = "-1"
 	}
 
 	return map[string]any{
@@ -1144,6 +1011,8 @@ func (c *ClientService) GetPHPConfig(username string) (map[string]any, error) {
 		"memory_limit":        memoryLimit,
 		"memory_limit_mb":     memMB,
 		"ram_limit_mb":        ramCap,
+		"account_memory_mb":   lim.MemoryMB,
+		"cpu_percent":         lim.CPUPercent,
 		"max_php_children":    children,
 		"upload_max_filesize": uploadMax,
 		"post_max_size":       uploadMax,
@@ -1162,19 +1031,8 @@ func (c *ClientService) SavePHPConfig(username, version string, memoryLimit, upl
 		}
 		user = c.findUser(username)
 	}
-	ramCap := 256
-	if user != nil && user.RAMLimitMB > 0 {
-		ramCap = user.RAMLimitMB
-	}
-	if user != nil && user.PackageID != "" {
-		if pkg, err := NewPackagesService().GetPackage(user.PackageID); err == nil && pkg != nil {
-			ramCap = pkg.EffectiveRAMLimitMB()
-		}
-	}
-	if memoryLimit <= 0 {
-		memoryLimit = ramCap
-	}
-	if memoryLimit > ramCap {
+	ramCap := ResolveAccountLimits(user).PHPMemoryMB
+	if memoryLimit <= 0 || (ramCap > 0 && memoryLimit > ramCap) {
 		memoryLimit = ramCap
 	}
 	if uploadMax <= 0 {
@@ -1184,8 +1042,10 @@ func (c *ClientService) SavePHPConfig(username, version string, memoryLimit, upl
 		maxExec = 300
 	}
 
+	// memory_limit is not written: the account pool sets it with php_admin_value (the plan's
+	// cap), which a .user.ini line could not change anyway.
+	_ = memoryLimit
 	managed := map[string]string{
-		"memory_limit":        fmt.Sprintf("%dM", memoryLimit),
 		"upload_max_filesize": fmt.Sprintf("%dM", uploadMax),
 		"post_max_size":       fmt.Sprintf("%dM", uploadMax),
 		"max_execution_time":  strconv.Itoa(maxExec),
@@ -1387,6 +1247,11 @@ func (c *ClientService) CreateEmail(username, emailAddr, password string, quotaM
 		return fmt.Errorf("invalid email address format")
 	}
 	domain := parts[1]
+	if existing, _ := c.GetEmails(username); true {
+		if err := CheckCountLimit(username, "emails", len(existing)); err != nil {
+			return err
+		}
+	}
 
 	userSites, _ := c.GetWebsites(username)
 	owned := false

@@ -13,7 +13,10 @@ type HostingPackage struct {
 	Name              string `json:"name"`
 	DiskQuotaMB       int    `json:"disk_quota_mb"`      // 0 = Unlimited
 	BandwidthMB       int    `json:"bandwidth_mb"`       // 0 = Unlimited
-	RAMLimitMB        int    `json:"ram_limit_mb"`       // In MB
+	RAMLimitMB        int    `json:"ram_limit_mb"`       // PHP memory_limit per request, MB
+	MemoryMB          int    `json:"memory_mb"`          // RAM for all the account's processes (0 = unlimited)
+	CPUPercent        int    `json:"cpu_percent"`        // 100 = one CPU core (0 = unlimited)
+	IOMBps            int    `json:"io_mbps"`            // disk read/write MB/s (0 = unlimited)
 	FTPAccounts       int    `json:"ftp_accounts"`       // Max FTP
 	EmailAccounts     int    `json:"email_accounts"`     // Max Email
 	EmailLists        int    `json:"email_lists"`        // Max Email Lists

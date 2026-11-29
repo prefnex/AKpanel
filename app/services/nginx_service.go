@@ -92,14 +92,14 @@ func accountPoolVersion(username, preferred string) string {
 	if !IsValidAccountUsername(username) {
 		return ""
 	}
-	if paths.IsPHPVersionString(preferred) {
-		if _, err := os.Stat(fmt.Sprintf("/etc/php/%s/fpm/pool.d/%s.conf", preferred, username)); err == nil {
-			return preferred
+	versions := accountFPMVersions(username)
+	for _, v := range versions {
+		if v == preferred && paths.PHPFPMInstalled(v) {
+			return v
 		}
 	}
-	matches, _ := filepath.Glob(fmt.Sprintf("/etc/php/*/fpm/pool.d/%s.conf", username))
-	for _, m := range matches {
-		if v := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(m)))); paths.PHPFPMInstalled(v) {
+	for _, v := range versions {
+		if paths.PHPFPMInstalled(v) {
 			return v
 		}
 	}

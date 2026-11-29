@@ -76,12 +76,21 @@ func (m *ClientAuthMiddleware) Handle(ctx http.Context) {
 		clientDeny(ctx, 401, "Unauthorized: Hosting account no longer exists.")
 		return
 	}
-	if foundUser.Status == "suspended" {
+	if foundUser.Status == "suspended" && !services.IsLimitSuspension(foundUser) {
 		clientDeny(ctx, 403, "Account Suspended: "+foundUser.SuspendedReason)
+		return
+	}
+	if ok, msg := services.ClientWriteAllowed(foundUser, ctx.Request().Method(), path); !ok {
+		clientDeny(ctx, 423, msg)
 		return
 	}
 
 	ctx.WithValue("client_username", foundUser.Username)
 	ctx.WithValue("client_role", "client")
 	ctx.Request().Next()
+	// An account paused by a limit is measured again right after it deletes something, so
+	// the hold lifts as soon as it is back under instead of at the next periodic check.
+	if services.IsLimitSuspension(foundUser) && ctx.Request().Method() == "POST" && strings.HasSuffix(path, "/delete") {
+		go services.RemeasureAccount(foundUser.Username)
+	}
 }

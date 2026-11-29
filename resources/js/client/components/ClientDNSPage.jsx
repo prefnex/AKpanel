@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { InputGroup } from '@/components/ui/input-group';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -135,19 +136,16 @@ export default function ClientDNSPage() {
       )}
 
       <Dialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{editing?.index == null ? 'Add record' : 'Edit record'}</DialogTitle>
             <DialogDescription>Changes are live within a few minutes; other DNS servers may cache the old value for up to the TTL.</DialogDescription>
           </DialogHeader>
           <form onSubmit={(e) => { e.preventDefault(); save.mutate({ index: editing.index, record: rec }); }} className="space-y-3">
-            <div className="grid grid-cols-[1fr_7rem] gap-3">
-              <div className="space-y-1.5">
+            <div className="grid grid-cols-[minmax(0,1fr)_7.5rem] gap-3">
+              <div className="min-w-0 space-y-1.5">
                 <Label htmlFor="r-name">Name</Label>
-                <div className="flex items-center rounded-md border focus-within:ring-1 focus-within:ring-ring">
-                  <input id="r-name" value={rec.name} onChange={(e) => setRec({ name: e.target.value })} className="h-9 min-w-0 flex-1 bg-transparent px-3 font-mono text-sm outline-none" required />
-                  <span className="truncate pr-3 font-mono text-xs text-muted-foreground">.{current?.domain}</span>
-                </div>
+                <InputGroup id="r-name" value={rec.name} onChange={(e) => setRec({ name: e.target.value })} inputClassName="font-mono" suffix={rec.name === '@' ? current?.domain : `.${current?.domain || ''}`} placeholder="@" required />
               </div>
               <div className="space-y-1.5">
                 <Label>Type</Label>

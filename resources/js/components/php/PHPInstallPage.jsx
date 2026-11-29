@@ -15,7 +15,7 @@ import { usePHPRuntime } from './PHPRuntimeContext';
 
 const LABELS = {
   cli: ['CLI binary', 'php on the command line, cron and Composer'],
-  fpm: ['PHP-FPM', 'Runs PHP for websites'],
+  fpm: ['PHP-FPM', 'Runs PHP for websites — leave off for a CLI-only install'],
   cgi: ['PHP-CGI', 'Apache "CGI / suexec" handler'],
   common: ['Common modules', 'ctype, fileinfo, sockets, exif…'],
   mysql: ['MySQL / MariaDB', 'mysqli + pdo_mysql'],
@@ -39,8 +39,9 @@ const LABELS = {
   xdebug: ['Xdebug', 'Debugger — not for production'],
 };
 
-const REQUIRED = ['cli', 'fpm', 'common'];
+const REQUIRED = ['cli', 'common'];
 const PRESETS = {
+  cli: ['cli', 'common', 'mysql', 'curl', 'mbstring', 'xml', 'zip', 'intl', 'bcmath', 'opcache'],
   minimal: ['cli', 'fpm', 'cgi', 'common', 'mysql', 'curl', 'mbstring', 'xml', 'zip', 'opcache'],
   wordpress: ['cli', 'fpm', 'cgi', 'common', 'mysql', 'curl', 'mbstring', 'xml', 'zip', 'gd', 'intl', 'imagick', 'opcache', 'redis', 'bcmath'],
   laravel: ['cli', 'fpm', 'cgi', 'common', 'mysql', 'curl', 'mbstring', 'xml', 'zip', 'gd', 'intl', 'bcmath', 'sqlite3', 'opcache', 'redis', 'pgsql'],
@@ -103,12 +104,13 @@ export default function PHPInstallPage() {
           <CardHeader className="flex-row flex-wrap items-start justify-between gap-4 space-y-0">
             <div className="space-y-1.5">
               <CardTitle className="text-base">Packages</CardTitle>
-              <CardDescription>Start from a set, then adjust. CLI, FPM and the common modules are always installed.</CardDescription>
+              <CardDescription>Start from a set, then adjust. The CLI and common modules are always installed; FPM is what websites need — CLI only is for cron jobs, Composer and scripts.</CardDescription>
             </div>
             <SegmentedControl
               value={preset}
               onChange={setPreset}
               options={[
+                { value: 'cli', label: 'CLI only' },
                 { value: 'minimal', label: 'Minimal' },
                 { value: 'wordpress', label: 'WordPress' },
                 { value: 'laravel', label: 'Laravel' },

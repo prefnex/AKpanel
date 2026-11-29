@@ -564,6 +564,8 @@ func (p *PHPManagerService) ListAccountPools(version string) []AccountPool {
 		return nil
 	}
 	files, _ := filepath.Glob(fmt.Sprintf("/etc/php/%s/fpm/pool.d/*.conf", version))
+	accountConfs, _ := filepath.Glob(paths.AccountFPMConf(version, "*"))
+	files = append(files, accountConfs...)
 	var out []AccountPool
 	for _, f := range files {
 		name := strings.TrimSuffix(filepath.Base(f), ".conf")
@@ -713,6 +715,11 @@ func (p *PHPManagerService) StartUninstall(version string) (string, error) {
 	if err := movePanelToolsOff(version, nil); err != nil {
 		return "", err
 	}
+	if activePHPBuild(version) != "" {
+		if err := p.DeactivatePHPBuild(version); err != nil {
+			return "", err
+		}
+	}
 	taskID := p.newTask(fmt.Sprintf("Remove PHP %s", version))
 	go func() {
 		p.appendLog(taskID, "⚙️ [2/4] Stopping php"+version+"-fpm")
@@ -725,6 +732,43 @@ func (p *PHPManagerService) StartUninstall(version string) (string, error) {
 		}
 		p.EnsureCLIDefault()
 		p.appendLog(taskID, "✅ [4/4] PHP "+version+" removed.")
+		p.setTaskStatus(taskID, "completed", 100)
+	}()
+	return taskID, nil
+}
+
+// StartRemoveFPM removes only php<ver>-fpm and keeps the CLI (scripts, cron, composer).
+// Refused while any website or account runs on that version.
+func (p *PHPManagerService) StartRemoveFPM(version string) (string, error) {
+	if err := requireVersion(version); err != nil {
+		return "", err
+	}
+	if !paths.PHPFPMInstalled(version) {
+		return "", fmt.Errorf("PHP %s FPM is not installed", version)
+	}
+	if version == paths.DefaultPHPVersion() {
+		return "", fmt.Errorf("PHP %s is the server default for websites; pick another default first", version)
+	}
+	if u := p.VersionUsage(version); len(u.Websites)+len(u.Accounts) > 0 {
+		return "", fmt.Errorf("PHP %s is still used by %d website(s) and %d account(s); move them first", version, len(u.Websites), len(u.Accounts))
+	}
+	if err := movePanelToolsOff(version, nil); err != nil {
+		return "", err
+	}
+	if activePHPBuild(version) != "" {
+		if err := p.DeactivatePHPBuild(version); err != nil {
+			return "", err
+		}
+	}
+	taskID := p.newTask(fmt.Sprintf("Remove PHP %s FPM (keep CLI)", version))
+	go func() {
+		_ = exec.Command("systemctl", "disable", "--now", "php"+version+"-fpm").Run()
+		p.setProgress(taskID, 30)
+		if err := p.runStreaming(taskID, "apt-get", "purge", "-y", "php"+version+"-fpm"); err != nil {
+			p.failTask(taskID, fmt.Sprintf("apt-get purge failed: %v", err))
+			return
+		}
+		p.appendLog(taskID, "✅ PHP "+version+" FPM removed; php"+version+" (CLI) is still installed.")
 		p.setTaskStatus(taskID, "completed", 100)
 	}()
 	return taskID, nil

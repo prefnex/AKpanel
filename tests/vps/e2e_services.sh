@@ -54,18 +54,18 @@ capi $C/api/client/websites | grep -o '"domain":"[^"]*","document_root":"[^"]*",
 R=$(capi -X POST $C/api/client/websites/php -d '{"domain":"shop.demo.akp.test","version":"8.4"}'); echo "PHPSET $R"
 sleep 2
 echo "CHECK shop_vhost_sock=$(grep -o 'php8\.[0-9]-fpm-demo.sock' /etc/nginx/sites-available/shop.demo.akp.test.conf | head -1) main_vhost_sock=$(grep -o 'php8\.[0-9]-fpm-demo.sock' /etc/nginx/sites-available/demo.akp.test.conf | head -1)"
-echo "CHECK pools=$(ls /etc/php/*/fpm/pool.d/demo.conf | tr '\n' ' ')"
+echo "CHECK pools=$(systemctl list-units 'akpanel-php*-demo.service' --no-legend --plain | awk '{print $1"="$4}' | tr '\n' ' ')"
 SHOPROOT=$(grep -o '^\s*root [^;]*' /etc/nginx/sites-available/shop.demo.akp.test.conf | tail -1 | awk '{print $2}'); MAINROOT=$(grep -o '^\s*root [^;]*' /etc/nginx/sites-available/demo.akp.test.conf | tail -1 | awk '{print $2}'); echo "roots $SHOPROOT $MAINROOT"
 echo '<?php echo PHP_VERSION;' > $SHOPROOT/v.php; echo '<?php echo PHP_VERSION;' > $MAINROOT/v.php; chown demo:demo $SHOPROOT/v.php $MAINROOT/v.php
 echo "CHECK shop_runs=$(curl -sk -H 'Host: shop.demo.akp.test' https://127.0.0.1/v.php?x=$RANDOM) main_runs=$(curl -sk -H 'Host: demo.akp.test' https://127.0.0.1/v.php?x=$RANDOM)"
 # switch back to account version
 capi -X POST $C/api/client/websites/php -d '{"domain":"shop.demo.akp.test","version":""}' | head -c 150; echo
 sleep 2
-echo "CHECK shop_after_reset=$(curl -sk -H 'Host: shop.demo.akp.test' https://127.0.0.1/v.php?x=$RANDOM) pools_after=$(ls /etc/php/*/fpm/pool.d/demo.conf | tr '\n' ' ')"
+echo "CHECK shop_after_reset=$(curl -sk -H 'Host: shop.demo.akp.test' https://127.0.0.1/v.php?x=$RANDOM) pools_after=$(systemctl list-units 'akpanel-php*-demo.service' --no-legend --plain | awk '{print $1"="$4}' | tr '\n' ' ')"
 # account-wide switch
 capi -X POST $C/api/client/php/config -d '{"version":"8.4"}' | head -c 150; echo
 sleep 2
-echo "CHECK account_84_main=$(curl -sk -H 'Host: demo.akp.test' https://127.0.0.1/v.php?x=$RANDOM) pools=$(ls /etc/php/*/fpm/pool.d/demo.conf | tr '\n' ' ')"
+echo "CHECK account_84_main=$(curl -sk -H 'Host: demo.akp.test' https://127.0.0.1/v.php?x=$RANDOM) pools=$(systemctl list-units 'akpanel-php*-demo.service' --no-legend --plain | awk '{print $1"="$4}' | tr '\n' ' ')"
 # 5. .user.ini symlink attack via PHP settings
 echo secret > /root/target.txt; chmod 600 /root/target.txt
 rm -f $MAINROOT/.user.ini; su -s /bin/sh demo -c "ln -s /root/target.txt $MAINROOT/.user.ini"
@@ -74,3 +74,21 @@ echo "CHECK root_file_intact=$(cat /root/target.txt) owner=$(stat -c %U /root/ta
 # 6. cpanel subdomain cert
 echo "CHECK cpanel_cert=$(grep -m1 ssl_certificate /etc/nginx/sites-available/cpanel.demo.akp.test.conf 2>/dev/null | awk '{print $2}')"
 echo "CHECK tools_version=$(cat /etc/akpanel/php_tools.conf)"
+
+# account limits: cgroup slice follows overrides, quota suspends and lifts
+api -X POST $A/api/users/update -d '{"username":"demo","overrides":{"memory_mb":256,"cpu_percent":50}}' >/dev/null
+cg=/sys/fs/cgroup$(systemctl show -P ControlGroup akpuser-demo.slice)
+echo "CHECK slice_memory=$(cat $cg/memory.max) cpu=$(cat $cg/cpu.max | tr ' ' '/')"
+api -X POST $A/api/users/update -d '{"username":"demo","overrides":{"disk_quota_mb":1}}' >/dev/null
+echo "CHECK over_quota_status=$(python3 -c 'import json;u=[x for x in json.load(open("/etc/akpanel/users.json")) if x["username"]=="demo"][0];print(u["status"],u.get("suspend_kind"))') site=$(curl -sk -o /dev/null -w '%{http_code}' -H 'Host: demo.akp.test' https://127.0.0.1/)"
+echo "CHECK upload_blocked=$(echo x > /tmp/x.txt; curl -sk -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $CT" -F file=@/tmp/x.txt -F dest_dir=/home/demo $C/api/client/files/upload)"
+api -X POST $A/api/users/update -d '{"username":"demo","overrides":{}}' >/dev/null
+echo "CHECK lifted=$(python3 -c 'import json;u=[x for x in json.load(open("/etc/akpanel/users.json")) if x["username"]=="demo"][0];print(u["status"])') site=$(curl -sk -o /dev/null -w '%{http_code}' -H 'Host: demo.akp.test' https://127.0.0.1/)"
+
+# database users: a user with SELECT only cannot create tables
+capi -X POST $C/api/client/databases -d '{"database_name":"e2e"}' >/dev/null
+capi -X POST $C/api/client/databases/users -d '{"user":"e2er","password":"E2eReader#2026"}' >/dev/null
+capi -X POST $C/api/client/databases/grant -d '{"user":"demo_e2er","database":"demo_e2e","privileges":["SELECT"]}' >/dev/null
+echo "CHECK db_readonly_create=$(MYSQL_PWD='E2eReader#2026' mysql -h127.0.0.1 -u demo_e2er -e 'CREATE TABLE demo_e2e.t(a int)' 2>&1 | grep -c 'command denied')"
+capi -X POST $C/api/client/databases/users/delete -d '{"user":"demo_e2er"}' >/dev/null
+capi -X POST $C/api/client/databases/delete -d '{"database_name":"demo_e2e"}' >/dev/null

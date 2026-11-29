@@ -61,9 +61,9 @@ func (d FPMPoolDefaults) Validate() error {
 }
 
 type poolView struct {
-	Username, Socket, HomeDir, PM, Version           string
-	MaxChildren, MemoryMB, IdleTimeout, MaxRequests  int
-	RequestTimeout, StartServers, MinSpare, MaxSpare int
+	Username, Socket, HomeDir, PM, Version, MemoryLimit string
+	MaxChildren, IdleTimeout, MaxRequests               int
+	RequestTimeout, StartServers, MinSpare, MaxSpare    int
 }
 
 // RenderUserFPMPool renders one account's pool file.
@@ -80,9 +80,13 @@ func RenderUserFPMPool(username, version, homeDir string, maxChildren, ramMB int
 	if maxSpare < minSpare {
 		maxSpare = minSpare
 	}
+	memLimit := "-1"
+	if ramMB > 0 {
+		memLimit = fmt.Sprintf("%dM", ramMB)
+	}
 	v := poolView{
 		Username: username, Socket: paths.PHPSocketForUser(version, username), HomeDir: strings.TrimRight(homeDir, "/"),
-		PM: d.PM, Version: version, MaxChildren: maxChildren, MemoryMB: ramMB, IdleTimeout: d.IdleTimeout,
+		PM: d.PM, Version: version, MaxChildren: maxChildren, MemoryLimit: memLimit, IdleTimeout: d.IdleTimeout,
 		MaxRequests: d.MaxRequests, RequestTimeout: d.RequestTimeout,
 		StartServers: minSpare, MinSpare: minSpare, MaxSpare: maxSpare,
 	}
@@ -129,65 +133,33 @@ func writePoolTested(poolFile, version, content string) error {
 }
 
 // RewriteAllPools re-renders every account pool with the current template and Main Conf
-// settings. All pools of a PHP version are tested together; if a version fails, its files
-// are restored and the error is returned (the other versions keep their new pools).
+// settings, on every version the account runs. Returns how many pools changed and the first
+// error (a pool that fails php-fpm -t keeps its old config).
 func RewriteAllPools() (int, error) {
-	defs := LoadWebServerDefaults().FPM
-	type change struct{ file, prev string }
-	byVersion := map[string][]change{}
+	php := NewPHPManagerService()
 	count := 0
-	for _, u := range NewUserAccountService().ListUsers() {
+	var firstErr error
+	for _, u := range NewUserAccountService().ListUsersNoRefresh() {
 		if !IsValidAccountUsername(u.Username) {
 			continue
 		}
-		matches, _ := filepath.Glob(fmt.Sprintf("/etc/php/*/fpm/pool.d/%s.conf", u.Username))
-		if len(matches) == 0 {
-			continue
-		}
-		poolFile := matches[0]
-		version := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(poolFile))))
-		maxChildren, ramMB := 5, u.RAMLimitMB
-		if u.PackageID != "" {
-			if pkg, err := NewPackagesService().GetPackage(u.PackageID); err == nil && pkg != nil {
-				maxChildren, ramMB = pkg.EffectiveMaxPHPChildren(), pkg.EffectiveRAMLimitMB()
+		acc := u
+		home, children, mem := accountPoolCaps(&acc)
+		for _, version := range accountFPMVersions(u.Username) {
+			if !paths.PHPFPMInstalled(version) {
+				continue
 			}
-		}
-		if ramMB <= 0 {
-			ramMB = 256
-		}
-		home := strings.TrimSpace(u.HomeDir)
-		if home == "" {
-			home = paths.UserHome(u.Username)
-		}
-		content, err := RenderUserFPMPool(u.Username, version, home, maxChildren, ramMB, defs)
-		if err != nil {
-			return count, err
-		}
-		prev, _ := os.ReadFile(poolFile)
-		if string(prev) == content {
-			continue
-		}
-		if err := os.WriteFile(poolFile, []byte(content), 0644); err != nil {
-			return count, err
-		}
-		byVersion[version] = append(byVersion[version], change{poolFile, string(prev)})
-		count++
-	}
-	var firstErr error
-	php := NewPHPManagerService()
-	for version, changes := range byVersion {
-		if err := testFPM(version); err != nil {
-			for _, c := range changes {
-				_ = os.WriteFile(c.file, []byte(c.prev), 0644)
+			before, _ := os.ReadFile(paths.AccountFPMConf(version, u.Username))
+			if err := php.writeUserPoolVersion(u.Username, version, home, children, mem); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
 			}
-			count -= len(changes)
-			if firstErr == nil {
-				firstErr = err
+			after, _ := os.ReadFile(paths.AccountFPMConf(version, u.Username))
+			if string(before) != string(after) {
+				count++
 			}
-			continue
-		}
-		if err := php.ReloadFPM(version); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("php%s-fpm reload failed: %w", version, err)
 		}
 	}
 	return count, firstErr

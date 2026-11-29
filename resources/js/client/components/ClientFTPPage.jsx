@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { InputGroup } from '@/components/ui/input-group';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -93,10 +94,7 @@ export default function ClientFTPPage({ username, serverIP }) {
           <form onSubmit={(e) => { e.preventDefault(); create.mutate(); }} className="space-y-3">
             <div className="space-y-1.5">
               <Label htmlFor="ftp-user">Username</Label>
-              <div className="flex items-center rounded-md border focus-within:ring-1 focus-within:ring-ring">
-                <span className="pl-3 font-mono text-sm text-muted-foreground">{username}_</span>
-                <input id="ftp-user" value={form.user} onChange={(e) => setForm({ ...form, user: e.target.value.replace(/[^A-Za-z0-9_.-]/g, '') })} className="h-9 min-w-0 flex-1 bg-transparent pr-3 font-mono text-sm outline-none" placeholder="dev" required autoFocus />
-              </div>
+              <InputGroup id="ftp-user" prefix={`${username}_`} value={form.user} onChange={(e) => setForm({ ...form, user: e.target.value.replace(/[^A-Za-z0-9_.-]/g, '') })} inputClassName="font-mono" placeholder="dev" required autoFocus />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="ftp-pass">Password</Label>
@@ -104,10 +102,7 @@ export default function ClientFTPPage({ username, serverIP }) {
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="ftp-dir">Folder</Label>
-              <div className="flex items-center rounded-md border focus-within:ring-1 focus-within:ring-ring">
-                <span className="pl-3 font-mono text-xs text-muted-foreground">/home/{username}/</span>
-                <input id="ftp-dir" value={form.dir} onChange={(e) => setForm({ ...form, dir: e.target.value })} className="h-9 min-w-0 flex-1 bg-transparent pr-3 font-mono text-sm outline-none" placeholder="domains/example.com/public_html" />
-              </div>
+              <InputGroup id="ftp-dir" prefix={`~/`} value={form.dir} onChange={(e) => setForm({ ...form, dir: e.target.value })} inputClassName="font-mono" placeholder="domains/example.com/public_html" />
               <p className="text-xs text-muted-foreground">Created if it does not exist. Empty = the whole home folder.</p>
             </div>
             <div className="space-y-1.5">

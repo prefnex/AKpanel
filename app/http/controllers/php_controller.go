@@ -314,3 +314,90 @@ func (r *PHPController) SetDefaultFPM(ctx http.Context) http.Response {
 	}
 	return phpOK(ctx, http.Json{"message": fmt.Sprintf("Default PHP-FPM for new sites set to %s", version)})
 }
+
+// Branches reports installed patch releases, apt candidates, holds and source builds.
+func (r *PHPController) Branches(ctx http.Context) http.Response {
+	return phpOK(ctx, http.Json{"data": services.PHPBranches()})
+}
+
+// Releases lists a branch's patch releases on php.net (?version=8.3).
+func (r *PHPController) Releases(ctx http.Context) http.Response {
+	version, err := phpVersionInput(ctx, true)
+	if err != nil {
+		return phpFail(ctx, 422, err)
+	}
+	list, err := services.PHPReleases(version)
+	if err != nil {
+		return phpFail(ctx, 502, err)
+	}
+	return phpOK(ctx, http.Json{"data": list})
+}
+
+// Hold pins a branch at its installed packaged release (hold=true) or releases it.
+func (r *PHPController) Hold(ctx http.Context) http.Response {
+	version, err := phpVersionInput(ctx, true)
+	if err != nil {
+		return phpFail(ctx, 422, err)
+	}
+	hold := ctx.Request().InputBool("hold", true)
+	if err := services.SetPHPHold(version, hold); err != nil {
+		return phpFail(ctx, 422, err)
+	}
+	msg := fmt.Sprintf("PHP %s is held at its installed release", version)
+	if !hold {
+		msg = fmt.Sprintf("PHP %s follows repository updates again", version)
+	}
+	return phpOK(ctx, http.Json{"message": msg})
+}
+
+// Build compiles an exact release from php.net source (?full=8.3.13) as a live task.
+func (r *PHPController) Build(ctx http.Context) http.Response {
+	full := strings.TrimSpace(ctx.Request().Input("full"))
+	taskID, err := r.phpService.StartPHPSourceBuild(full)
+	if err != nil {
+		return phpFail(ctx, 422, err)
+	}
+	return phpOK(ctx, http.Json{"task_id": taskID, "title": "Build PHP " + full})
+}
+
+// Activate switches a branch to a built release (full=8.3.13) or back to the packaged one
+// (version=8.3, full="").
+func (r *PHPController) Activate(ctx http.Context) http.Response {
+	full := strings.TrimSpace(ctx.Request().Input("full"))
+	if full != "" {
+		if err := r.phpService.ActivatePHPBuild(full); err != nil {
+			return phpFail(ctx, 422, err)
+		}
+		return phpOK(ctx, http.Json{"message": "PHP " + full + " is now running"})
+	}
+	version, err := phpVersionInput(ctx, true)
+	if err != nil {
+		return phpFail(ctx, 422, err)
+	}
+	if err := r.phpService.DeactivatePHPBuild(version); err != nil {
+		return phpFail(ctx, 422, err)
+	}
+	return phpOK(ctx, http.Json{"message": "PHP " + version + " runs the packaged release again"})
+}
+
+// RemoveBuild deletes a source build that is not active (full=8.3.13).
+func (r *PHPController) RemoveBuild(ctx http.Context) http.Response {
+	full := strings.TrimSpace(ctx.Request().Input("full"))
+	if err := services.RemovePHPBuild(full); err != nil {
+		return phpFail(ctx, 422, err)
+	}
+	return phpOK(ctx, http.Json{"message": "Build " + full + " removed"})
+}
+
+// RemoveFPM removes a version's FPM and keeps its CLI (live task).
+func (r *PHPController) RemoveFPM(ctx http.Context) http.Response {
+	version, err := phpVersionInput(ctx, true)
+	if err != nil {
+		return phpFail(ctx, 422, err)
+	}
+	taskID, err := r.phpService.StartRemoveFPM(version)
+	if err != nil {
+		return phpFail(ctx, 422, err)
+	}
+	return phpOK(ctx, http.Json{"task_id": taskID, "title": fmt.Sprintf("Remove PHP %s FPM", version)})
+}

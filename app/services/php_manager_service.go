@@ -590,7 +590,9 @@ func (p *PHPManagerService) WriteUserFPMPool(username, version, homeDir string, 
 	return nil
 }
 
-// writeUserPoolVersion writes (and reloads) one account pool on one version.
+// writeUserPoolVersion writes one account pool on one version and applies it. With systemd
+// the pool runs in the account's own FPM master inside its resource slice; without it (some
+// containers) it falls back to the version's shared FPM.
 func (p *PHPManagerService) writeUserPoolVersion(username, version, homeDir string, maxChildren, ramMB int) error {
 	if !paths.PHPFPMInstalled(version) {
 		return fmt.Errorf("PHP %s FPM is not installed", version)
@@ -601,19 +603,25 @@ func (p *PHPManagerService) writeUserPoolVersion(username, version, homeDir stri
 	if maxChildren <= 0 {
 		maxChildren = 5
 	}
-	if ramMB <= 0 {
-		ramMB = 256
-	}
-	poolFile := fmt.Sprintf("/etc/php/%s/fpm/pool.d/%s.conf", version, username)
 	pool, err := RenderUserFPMPool(username, version, homeDir, maxChildren, ramMB, LoadWebServerDefaults().FPM)
 	if err != nil {
 		return err
 	}
+	if systemdAvailable() {
+		if acc, err := NewUserAccountService().GetUser(username); err == nil && acc != nil {
+			_ = ApplyAccountResources(*acc)
+		}
+		return startAccountFPM(version, username, pool)
+	}
+	poolFile := paths.LegacyAccountPoolFile(version, username)
 	_ = os.MkdirAll("/run/php", 0755)
+	if old, err := os.ReadFile(poolFile); err == nil && string(old) == pool {
+		return nil
+	}
 	if err := writePoolTested(poolFile, version, pool); err != nil {
 		return err
 	}
-	if err := p.ReloadFPM(version); err != nil {
+	if err := p.reloadMainFPM(version); err != nil {
 		return fmt.Errorf("php%s-fpm reload failed: %w", version, err)
 	}
 	waitForSocket(paths.PHPSocketForUser(version, username), 10*time.Second)
@@ -630,9 +638,44 @@ func waitForSocket(path string, timeout time.Duration) {
 	}
 }
 
-// ReloadFPM applies pool changes gracefully (workers finish their requests); a stopped
-// service is started instead.
+// ReloadFPM applies php.ini, extension and pool changes for a version gracefully (workers
+// finish their requests): the shared FPM and, through ReloadPropagatedFrom, every account
+// FPM master on that version. A stopped service is started instead.
 func (p *PHPManagerService) ReloadFPM(version string) error {
+	if err := p.reloadMainFPM(version); err != nil {
+		return err
+	}
+	// Account masters that are not running (crashed, or the main unit was restarted while
+	// they were stopped) are started again.
+	units, _ := filepath.Glob(filepath.Join(accountSliceDir, fmt.Sprintf("akpanel-php%s-*.service", version)))
+	for _, u := range units {
+		name := filepath.Base(u)
+		state := accountUnitState(name)
+		// Only units that are really down: one that is starting or reloading (e.g. pulled
+		// along by a restart of the main service) must not be interrupted.
+		if state == "failed" || state == "inactive" {
+			_ = exec.Command("systemctl", "start", name).Run()
+		}
+	}
+	return nil
+}
+
+// accountUnitState waits briefly for a unit to settle and returns its ActiveState.
+func accountUnitState(name string) string {
+	state := ""
+	for i := 0; i < 50; i++ {
+		out, _ := exec.Command("systemctl", "show", "-P", "ActiveState", name).Output()
+		state = strings.TrimSpace(string(out))
+		if state != "activating" && state != "deactivating" && state != "reloading" {
+			return state
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return state
+}
+
+// reloadMainFPM reloads (or starts) only the version's shared php<ver>-fpm service.
+func (p *PHPManagerService) reloadMainFPM(version string) error {
 	if !paths.PHPFPMInstalled(version) {
 		return fmt.Errorf("PHP %s FPM is not installed", version)
 	}
@@ -675,34 +718,14 @@ func (p *PHPManagerService) pruneUserPools(username string, keep map[string]bool
 	if !IsValidAccountUsername(username) {
 		return
 	}
-	matches, _ := filepath.Glob(fmt.Sprintf("/etc/php/*/fpm/pool.d/%s.conf", username))
-	for _, poolFile := range matches {
-		version := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(poolFile))))
-		if keep[version] {
-			continue
-		}
-		if os.Remove(poolFile) == nil && paths.PHPFPMInstalled(version) {
-			_ = p.ReloadFPM(version)
+	for _, version := range accountFPMVersions(username) {
+		if !keep[version] {
+			stopAccountFPM(version, username)
 		}
 	}
 }
 
-// SyncPoolsForPackage rewrites FPM pools for every account on this hosting package.
+// SyncPoolsForPackage re-applies limits (pools included) for every account on a package.
 func (p *PHPManagerService) SyncPoolsForPackage(pkg HostingPackage) {
-	NormalizePackagePHPLimits(&pkg)
-	users := NewUserAccountService().ListUsers()
-	for _, u := range users {
-		if u.PackageID != pkg.ID {
-			continue
-		}
-		ver := strings.TrimSpace(u.PHPVersion)
-		if ver == "" {
-			ver = pkg.DefaultPHPVersion
-		}
-		home := strings.TrimSpace(u.HomeDir)
-		if home == "" {
-			home = filepath.Join("/home", u.Username)
-		}
-		_ = p.WriteUserFPMPool(u.Username, ver, home, pkg.EffectiveMaxPHPChildren(), pkg.EffectiveRAMLimitMB())
-	}
+	ApplyPackageLimits(pkg.ID)
 }

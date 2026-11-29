@@ -37,7 +37,6 @@ const SubdomainsPage = lazy(() => import('./pages/admin/websites/SubdomainsPage'
 const CreateWebsiteSheet = lazy(() => import('./pages/admin/websites/CreateWebsiteSheet'));
 const TemplatesShowcase = lazy(() => import('./components/TemplatesShowcase'));
 const DatabasesManager = lazy(() => import('./components/DatabasesManager'));
-const FileManager = lazy(() => import('./components/FileManager'));
 const FileManagerV2 = lazy(() => import('./components/FileManagerV2'));
 const WebTerminal = lazy(() => import('./components/WebTerminal'));
 const PackagesManager = lazy(() => import('./components/PackagesManager'));
@@ -282,7 +281,7 @@ export default function App() {
           <Route path="/databases/mongodb" element={legacy(<DatabasesManager defaultEngine="mongodb" showToast={showToast} />)} />
           <Route path="/databases/redis" element={legacy(<DatabasesManager defaultEngine="redis" showToast={showToast} />)} />
 
-          <Route path="/filemanager" element={legacy(<FileManager showToast={showToast} />)} />
+          <Route path="/filemanager" element={<Navigate to="/filemanager/standalone" replace />} />
           <Route path="/terminal" element={legacy(<WebTerminal showToast={showToast} />)} />
           <Route path="/firewall" element={legacy(<FirewallManager showToast={showToast} />)} />
           <Route path="/security" element={<Navigate to="/firewall" replace />} />

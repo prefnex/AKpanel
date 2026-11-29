@@ -13,6 +13,8 @@ func registerUsersRoutes(usersController *controllers.UsersController) {
 	facades.Route().Get("/api/users/provision/status", usersController.ProvisionStatus)
 	facades.Route().Get("/api/tasks/active", usersController.ActiveTasks)
 	facades.Route().Post("/api/users/update", usersController.Update)
+	facades.Route().Get("/api/users/limits", usersController.Limits)
+	facades.Route().Post("/api/users/recheck", usersController.Recheck)
 	facades.Route().Post("/api/users/suspend", usersController.Suspend)
 	facades.Route().Post("/api/users/unsuspend", usersController.Unsuspend)
 	facades.Route().Post("/api/users/reset-password", usersController.ResetPassword)

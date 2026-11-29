@@ -197,6 +197,37 @@ func (d *DatabaseService) CreatePmaSsoSession(username, password string) (string
 	return "/phpmyadmin/signon.php?token=" + token, nil
 }
 
+// execMySQLErr runs SQL as MariaDB root and returns MariaDB's own error text on failure.
+func execMySQLErr(sqlStr string) error {
+	rootPass := ""
+	if b, err := os.ReadFile(paths.EtcAKpanelSecrets + "/mysql_root"); err == nil {
+		rootPass = strings.TrimSpace(string(b))
+	}
+	if rootPass == "" {
+		rootPass = facades.Config().GetString("akpanel.mysql_root_password")
+	}
+	var out []byte
+	var err error
+	if rootPass != "" {
+		out, err = WithMySQLPassword(exec.Command("mysql", "-u", "root", "-e", sqlStr), rootPass).CombinedOutput()
+		if err == nil {
+			return nil
+		}
+	}
+	out, err = exec.Command("mysql", "--protocol=socket", "-u", "root", "-e", sqlStr).CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if i := strings.Index(msg, ": "); strings.HasPrefix(msg, "ERROR") && i > 0 {
+			msg = msg[i+2:]
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("%s", msg)
+	}
+	return nil
+}
+
 // ExecMySQL runs a SQL statement against local MariaDB using configured credentials.
 func ExecMySQL(sqlStr string) error {
 	rootPass := ""
@@ -258,6 +289,11 @@ func (d *DatabaseService) EnsurePhpMyAdminSetup() {
 		_ = os.MkdirAll("/etc/phpmyadmin/conf.d", 0755)
 		pmaSecret := persistSecret("pma_blowfish", 32)
 		pmaConf := fmt.Sprintf(`<?php
+// Sessions must live at least as long as the login cookie, or phpMyAdmin warns that
+// session.gc_maxlifetime is lower than LoginCookieValidity (PHP's default is 1440 s).
+if ((int) ini_get('session.gc_maxlifetime') < 3600) {
+    @ini_set('session.gc_maxlifetime', '3600');
+}
 $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
     || (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https');
 // Behind the panel proxy PHP sees Host: 127.0.0.1:8085. Build the public URL from the

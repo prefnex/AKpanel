@@ -69,23 +69,20 @@ func EnsurePHPCGIWrapper(owner, version string) (string, error) {
 		uid, _ = strconv.Atoi(u.Uid)
 		gid, _ = strconv.Atoi(u.Gid)
 		home := u.HomeDir
-		ramMB := 256
+		memLimit := "256M"
 		if acc, err := NewUserAccountService().GetUser(owner); err == nil && acc != nil {
 			if acc.HomeDir != "" {
 				home = acc.HomeDir
 			}
-			if acc.RAMLimitMB > 0 {
-				ramMB = acc.RAMLimitMB
-			}
-			if acc.PackageID != "" {
-				if pkg, err := NewPackagesService().GetPackage(acc.PackageID); err == nil && pkg != nil {
-					ramMB = pkg.EffectiveRAMLimitMB()
-				}
+			if mb := ResolveAccountLimits(acc).PHPMemoryMB; mb > 0 {
+				memLimit = fmt.Sprintf("%dM", mb)
+			} else {
+				memLimit = "-1"
 			}
 		}
 		args = append(args,
 			"-d", fmt.Sprintf("open_basedir=%s/:/tmp/", strings.TrimRight(home, "/")),
-			"-d", fmt.Sprintf("memory_limit=%dM", ramMB),
+			"-d", "memory_limit="+memLimit,
 			"-d", "disable_functions=exec,passthru,shell_exec,system,proc_open,popen",
 		)
 	}

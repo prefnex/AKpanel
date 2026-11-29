@@ -93,7 +93,7 @@ export const adminNav = [
     label: 'Server',
     items: [
       { title: 'Backups', url: '/backups', icon: ArchiveRestore },
-      { title: 'File manager', url: '/filemanager', icon: FolderTree },
+      { title: 'File manager', url: '/filemanager/standalone', icon: FolderTree, newTab: true },
       { title: 'Terminal', url: '/terminal', icon: SquareTerminal },
       { title: 'Firewall', url: '/firewall', icon: Flame },
       { title: 'IP addresses', url: '/ips', icon: Network },

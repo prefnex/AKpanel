@@ -403,6 +403,12 @@ func (c *ClientController) FilesUpload(ctx http.Context) http.Response {
 		return ctx.Response().Status(422).Json(http.Json{"status": "error", "message": "No file uploaded"})
 	}
 	fileName := filepath.Base(fileHeader.GetClientOriginalName())
+	if size, err := fileHeader.Size(); err == nil {
+		if free, limited := services.AccountFreeMB(c.getUsername(ctx)); limited && size > int64(free)*1024*1024 {
+			return ctx.Response().Status(413).Json(http.Json{"status": "error",
+				"message": fmt.Sprintf("Not enough space for %s: %d MB left on your plan", fileName, free)})
+		}
+	}
 	if err := saveUploadedFile(svc, fileHeader, destDir, fileName); err != nil {
 		return clientFileErr(ctx, err)
 	}

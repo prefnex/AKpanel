@@ -1,7 +1,8 @@
 import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Globe, Loader2, Lock, Rocket, HardDrive } from 'lucide-react';
+import { AlertTriangle, Globe, Loader2, Lock, RefreshCw, Rocket, HardDrive } from 'lucide-react';
+import { Button } from '../components/ui/button';
 import { motion } from 'motion/react';
 import AppShell from '../components/app/AppShell';
 import AuthScreen from '../components/app/AuthScreen';
@@ -71,6 +72,24 @@ function UsageMeter({ label, used, total, unit = 'MB' }) {
   );
 }
 
+// LimitBanner: the account is over a plan limit. Sites are paused and nothing new can be added
+// until usage drops; deleting things and "Check again" are always allowed.
+function LimitBanner({ stats, onRecheck, checking }) {
+  if (stats?.status !== 'suspended') return null;
+  return (
+    <div className="mb-6 flex flex-col gap-3 rounded-lg border border-destructive/40 bg-destructive/10 p-4 sm:flex-row sm:items-center">
+      <AlertTriangle className="h-5 w-5 shrink-0 text-destructive" />
+      <div className="min-w-0 flex-1 text-sm">
+        <p className="font-medium text-destructive">{stats.suspended_reason || 'Your account is over a plan limit'}</p>
+        <p className="text-muted-foreground">Your websites are paused and new files, mail or databases cannot be added. Delete what you no longer need (or ask your host for a bigger plan), then check again — everything comes back on its own.</p>
+      </div>
+      <Button size="sm" variant="outline" onClick={onRecheck} disabled={checking}>
+        {checking ? <Loader2 className="animate-spin" /> : <RefreshCw />}Check again
+      </Button>
+    </div>
+  );
+}
+
 // Legacy client pages call fetch() directly with their own headers; make sure every
 // /api/client/ request carries the session and reacts to suspension.
 function useLegacyClientFetch(onSignedOut) {
@@ -135,6 +154,18 @@ export default function ClientApp() {
     refetchInterval: 30_000,
   });
   const stats = statsQuery.data;
+  const [rechecking, setRechecking] = useState(false);
+  const recheck = async () => {
+    setRechecking(true);
+    try {
+      const r = await api.post('/api/client/account/recheck', {});
+      showToast(r.message, r.data?.status === 'suspended' ? 'error' : 'success');
+      qc.invalidateQueries({ queryKey: ['client'] });
+    } catch (e) {
+      showToast(e.message, 'error');
+    }
+    setRechecking(false);
+  };
 
   const handleLogout = async () => {
     try {
@@ -225,6 +256,7 @@ export default function ClientApp() {
         )
       }
     >
+      <LimitBanner stats={stats} onRecheck={recheck} checking={rechecking} />
       <Suspense fallback={<PageFallback />}>
         <Routes location={location}>
           <Route path="/" element={<ClientDashboard stats={stats} showToast={showToast} />} />

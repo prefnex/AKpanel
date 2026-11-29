@@ -41,6 +41,9 @@ export default function PackagesManager({ showToast }) {
     disk_quota_mb: 20480,
     bandwidth_mb: 1048576,
     ram_limit_mb: 1024,
+    memory_mb: 0,
+    cpu_percent: 0,
+    io_mbps: 0,
     ftp_accounts: 5,
     email_accounts: 20,
     email_lists: 5,
@@ -512,7 +515,7 @@ export default function PackagesManager({ showToast }) {
                 <p className="text-[10px] text-zinc-500">Maps to PHP-FPM pm.max_children. nproc stays the system process ulimit.</p>
               </div>
               <div className="space-y-1">
-                <label className="font-bold text-zinc-300">RAM limit (MB):</label>
+                <label className="font-bold text-zinc-300">PHP memory per request (MB):</label>
                 <Input
                   type="number"
                   min="32"
@@ -520,7 +523,45 @@ export default function PackagesManager({ showToast }) {
                   onChange={(e) => setFormData(prev => ({ ...prev, ram_limit_mb: parseInt(e.target.value) || 256 }))}
                   className="bg-zinc-950 border-zinc-800 rounded-xl text-xs font-mono text-white"
                 />
-                <p className="text-[10px] text-zinc-500">Hard cap via php_admin_value[memory_limit] in the user pool.</p>
+                <p className="text-[10px] text-zinc-500">php_admin_value[memory_limit] — .user.ini cannot raise it.</p>
+              </div>
+            </div>
+
+            {/* Account resources, enforced by the kernel (cgroups) */}
+            <div className="grid grid-cols-3 gap-3 rounded-xl border border-zinc-800 p-3">
+              <div className="space-y-1">
+                <label className="font-bold text-zinc-300">Account RAM (MB):</label>
+                <Input
+                  type="number"
+                  min="0"
+                  value={formData.memory_mb ?? 0}
+                  onChange={(e) => setFormData(prev => ({ ...prev, memory_mb: Math.max(0, parseInt(e.target.value) || 0) }))}
+                  className="bg-zinc-950 border-zinc-800 rounded-xl text-xs font-mono text-white"
+                />
+                <p className="text-[10px] text-zinc-500">All PHP workers and processes together. 0 = unlimited.</p>
+              </div>
+              <div className="space-y-1">
+                <label className="font-bold text-zinc-300">CPU (%):</label>
+                <Input
+                  type="number"
+                  min="0"
+                  step="25"
+                  value={formData.cpu_percent ?? 0}
+                  onChange={(e) => setFormData(prev => ({ ...prev, cpu_percent: Math.max(0, parseInt(e.target.value) || 0) }))}
+                  className="bg-zinc-950 border-zinc-800 rounded-xl text-xs font-mono text-white"
+                />
+                <p className="text-[10px] text-zinc-500">100 = one core, 200 = two. 0 = unlimited.</p>
+              </div>
+              <div className="space-y-1">
+                <label className="font-bold text-zinc-300">Disk I/O (MB/s):</label>
+                <Input
+                  type="number"
+                  min="0"
+                  value={formData.io_mbps ?? 0}
+                  onChange={(e) => setFormData(prev => ({ ...prev, io_mbps: Math.max(0, parseInt(e.target.value) || 0) }))}
+                  className="bg-zinc-950 border-zinc-800 rounded-xl text-xs font-mono text-white"
+                />
+                <p className="text-[10px] text-zinc-500">Read and write, each. 0 = unlimited.</p>
               </div>
             </div>
 

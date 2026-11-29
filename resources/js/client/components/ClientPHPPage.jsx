@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Code2, Globe, Info, Loader2, Save } from 'lucide-react';
+import { Code2, Globe, Info, Loader2, Lock, Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -31,25 +31,22 @@ export default function ClientPHPPage() {
   const cfg = useQuery({ queryKey: ['client', 'php'], queryFn: () => api.get('/api/client/php/config').then((r) => r.data || {}) });
   const d = cfg.data || {};
   const [version, setVersion] = useState('');
-  const [memory, setMemory] = useState(256);
   const [upload, setUpload] = useState(64);
   const [exec, setExec] = useState(300);
 
   useEffect(() => {
     if (!cfg.data) return;
     setVersion(d.active_version || '');
-    setMemory(MB(d.memory_limit) || 256);
     setUpload(MB(d.upload_max_filesize) || 64);
     setExec(Number(d.max_execution_time) || 300);
   }, [cfg.data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const cap = Number(d.ram_limit_mb) || 0;
-  const memOptions = [64, 128, 256, 512, 768, 1024, 2048, 4096].filter((m) => !cap || m <= cap);
-  if (cap && !memOptions.includes(cap)) memOptions.push(cap);
-  const dirty = cfg.data && (version !== d.active_version || memory !== MB(d.memory_limit) || upload !== MB(d.upload_max_filesize) || exec !== Number(d.max_execution_time));
+  const accountMem = Number(d.account_memory_mb) || 0;
+  const dirty = cfg.data && (version !== d.active_version || upload !== MB(d.upload_max_filesize) || exec !== Number(d.max_execution_time));
 
   const save = useMutation({
-    mutationFn: () => api.post('/api/client/php/config', { version, memory_limit: `${memory}M`, upload_max_filesize: `${upload}M`, max_execution_time: exec }),
+    mutationFn: () => api.post('/api/client/php/config', { version, upload_max_filesize: `${upload}M`, max_execution_time: exec }),
     onSuccess: (r) => { toast.success(r.message || 'Saved'); qc.invalidateQueries({ queryKey: ['client'] }); },
     onError: (e) => toast.error(e.message, { duration: 10000 }),
   });
@@ -93,11 +90,11 @@ export default function ClientPHPPage() {
             <Card>
               <CardHeader className="pb-0"><CardTitle className="text-base">Limits</CardTitle></CardHeader>
               <CardContent className="divide-y">
-                <Row label="Memory per request" help={cap ? `memory_limit — your plan allows up to ${cap} MB.` : 'memory_limit'}>
-                  <Select value={String(memory)} onValueChange={(v) => setMemory(Number(v))}>
-                    <SelectTrigger className="font-mono"><SelectValue /></SelectTrigger>
-                    <SelectContent>{memOptions.sort((a, b) => a - b).map((m) => <SelectItem key={m} value={String(m)} className="font-mono">{m >= 1024 ? `${m / 1024} GB` : `${m} MB`}</SelectItem>)}</SelectContent>
-                  </Select>
+                <Row label="Memory per request" help="memory_limit — set by your plan; a .user.ini or ini_set() cannot raise it.">
+                  <div className="flex h-10 items-center justify-between rounded-md border bg-muted/30 px-3 font-mono text-sm">
+                    <span>{cap ? (cap >= 1024 ? `${cap / 1024} GB` : `${cap} MB`) : 'No cap'}</span>
+                    <Lock className="h-3.5 w-3.5 text-muted-foreground" />
+                  </div>
                 </Row>
                 <Row label="Largest upload" help="upload_max_filesize and post_max_size">
                   <Select value={String(upload)} onValueChange={(v) => setUpload(Number(v))}>
@@ -122,6 +119,7 @@ export default function ClientPHPPage() {
               <Button variant="outline" size="sm" asChild><Link to="/websites"><Globe />Per-site PHP on Domains</Link></Button>
               <p>Limits are written to each site's <span className="font-mono">.user.ini</span>; lines you added yourself are kept. PHP picks up changes within five minutes.</p>
               {d.max_php_children > 0 && <p>Your plan runs up to <span className="font-medium text-foreground">{d.max_php_children}</span> PHP requests at the same time.</p>}
+              {accountMem > 0 && <p>All your PHP requests and processes together can use up to <span className="font-medium text-foreground">{accountMem >= 1024 ? `${(accountMem / 1024).toFixed(1)} GB` : `${accountMem} MB`}</span> of RAM{d.cpu_percent ? <> and <span className="font-medium text-foreground">{d.cpu_percent}%</span> CPU</> : null}.</p>}
             </CardContent>
           </Card>
         </div>

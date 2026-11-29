@@ -105,6 +105,17 @@ export function PHPRuntimeProvider({ children }) {
     }
   }, [openTask]);
 
+  // startTask posts to any endpoint that answers {task_id, title} and follows the task.
+  const startTask = useCallback(async (url, body) => {
+    try {
+      openTask(await api.post(url, body));
+      return true;
+    } catch (err) {
+      toast.error(err.message, { duration: 12000 });
+      return false;
+    }
+  }, [openTask]);
+
   // Re-check / repair the PHP package repository (live log in the task dialog).
   const startRepoCheck = useCallback(async () => {
     try {
@@ -120,7 +131,7 @@ export function PHPRuntimeProvider({ children }) {
     navigate,
     versionsQuery, all, installed, cli, serverDefault, toolsVersion,
     selectedVer, setSelectedVer, current, refresh,
-    task, setTask, startInstall, startUninstall, startRepoCheck,
+    task, setTask, startInstall, startUninstall, startRepoCheck, startTask,
   };
 
   return <PHPRuntimeContext.Provider value={value}>{children}</PHPRuntimeContext.Provider>;

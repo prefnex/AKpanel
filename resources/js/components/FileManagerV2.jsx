@@ -1,1795 +1,1105 @@
-import React, { useState, useEffect, useRef } from 'react';
-import Editor from '@monaco-editor/react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
-  FolderTree,
-  Folder,
-  File,
-  FileCode,
-  Plus,
-  Trash2,
-  RotateCcw,
-  Save,
-  Wrench,
-  ChevronRight,
-  ArrowLeft,
-  Download,
-  Upload,
-  Archive,
-  Search,
-  Copy,
-  FolderArchive,
-  ExternalLink,
-  Shield,
-  Hash,
-  Globe,
-  HardDrive,
-  Eye,
-  Check,
-  Sparkles,
-  FileText,
-  FileImage,
-  Layers,
-  X,
-  LayoutGrid,
-  Table as TableIcon,
-  List,
-  ArrowUpDown,
-  Edit3,
-  Scissors,
-  Clipboard,
-  ChevronDown,
-  FolderOpen,
-  Server,
-  Cpu,
-  CornerDownRight,
-  FolderInput,
-  Maximize2,
-  Minimize2,
-  FilePlus,
-  FolderPlus,
-  CheckSquare,
-  Square,
-  RefreshCw,
-  Home,
-  SlidersHorizontal,
-  Split,
-  Laptop
+  ArrowLeft, ArrowUp, Archive, ChevronDown, ChevronRight, ClipboardPaste, Copy, CopyPlus, Download, Eye, FilePlus,
+  FileSearch, Folder, FolderInput, FolderOpen, FolderPlus, FolderTree, GitBranch, Globe, HardDrive, Home, KeyRound,
+  LayoutGrid, Link2, List, Loader2, MoreHorizontal, PackageOpen, Pencil, RefreshCw, Scissors, Search, ShieldCheck,
+  Sigma, SquareCheck, Trash2, Upload, UploadCloud, Wrench, X,
 } from 'lucide-react';
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from './ui/card';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
+import { Label } from './ui/label';
 import { Badge } from './ui/badge';
 import { Checkbox } from './ui/checkbox';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from './ui/dialog';
+import { Switch } from './ui/switch';
+import { Skeleton } from './ui/skeleton';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from './ui/dialog';
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from './ui/dropdown-menu';
+import ConfirmDialog from './app/ConfirmDialog';
+import ThemeToggle from './app/ThemeToggle';
+import { api, request } from '@/lib/api';
+import { cn } from '@/lib/utils';
+import FileEditor from './files/FileEditor';
+import UploadPanel from './files/UploadPanel';
+import { filesFromDrop, useUploads } from './files/useUploads';
+import {
+  KIND_ICON, bitsToOctal, fileKind, humanSize, isEditable, joinPath, octalToBits, parentOf, relativeTime,
+} from './files/fileUtils';
 
-// Recursive Server Root Tree Node
-function RootTreeNode({ path, label, currentPath, onSelectPath, apiBase = '/api/files' }) {
-  const [isExpanded, setIsExpanded] = useState(false);
-  const [subdirs, setSubdirs] = useState([]);
-  const [loaded, setLoaded] = useState(false);
-  const isSelected = currentPath === path;
+// ── small pieces ─────────────────────────────────────────────────────────────────────────
 
-  const handleToggle = async (e) => {
-    e.stopPropagation();
-    if (!loaded && !isExpanded) {
-      try {
-        const res = await fetch(`${apiBase}/subdirs?path=${encodeURIComponent(path)}`);
-        if (res.ok) {
-          const json = await res.json();
-          setSubdirs(json.data || []);
-          setLoaded(true);
-        }
-      } catch (err) {
-        console.error(err);
-      }
-    }
-    setIsExpanded(!isExpanded);
-  };
+function ItemIcon({ item, className }) {
+  const k = KIND_ICON[fileKind(item)] || KIND_ICON.file;
+  const Icon = k.icon;
+  return <Icon className={cn('shrink-0', k.cls, className)} />;
+}
 
-  const name = label || path.split('/').filter(Boolean).pop() || '/';
-
+function TreeNode({ path, label, depth, current, onOpen, load, icon: IconOverride, startOpen = false }) {
+  const [open, setOpen] = useState(startOpen);
+  const [children, setChildren] = useState(null);
+  const active = current === path;
+  useEffect(() => {
+    if (open && children === null) load(path).then(setChildren).catch(() => setChildren([]));
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  const Icon = IconOverride || (open ? FolderOpen : Folder);
   return (
-    <div className="space-y-0.5 select-none font-mono">
+    <div>
       <div
-        onClick={() => onSelectPath(path)}
-        className={`flex items-center gap-1 px-2 py-1 rounded-lg cursor-pointer transition text-xs group ${isSelected
-          ? 'bg-blue-600/30 text-blue-300 font-bold border border-blue-500/40 shadow-sm'
-          : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/60'
-          }`}
+        className={cn('group flex cursor-pointer items-center gap-1 rounded-md py-1 pr-2 text-xs transition-colors', active ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground')}
+        style={{ paddingLeft: depth * 12 + 4 }}
+        onClick={() => onOpen(path)}
       >
-        <button
-          onClick={handleToggle}
-          className="w-4 h-4 rounded flex items-center justify-center hover:bg-zinc-700/60 text-zinc-500 hover:text-white transition"
-        >
-          <span className="font-bold text-[11px] leading-none">
-            {isExpanded ? '−' : '+'}
-          </span>
+        <button type="button" onClick={(e) => { e.stopPropagation(); setOpen((o) => !o); }} className="rounded p-0.5 hover:bg-muted-foreground/10" aria-label={open ? 'Collapse' : 'Expand'}>
+          {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
         </button>
-
-        {isExpanded ? (
-          <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-        ) : (
-          <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-        )}
-        <span className="truncate flex-1 text-[11px] tracking-tight">{name}</span>
+        <Icon className={cn('h-3.5 w-3.5 shrink-0', !IconOverride && 'text-amber-500')} />
+        <span className="truncate">{label}</span>
       </div>
-
-      {isExpanded && subdirs.length > 0 && (
-        <div className="pl-3.5 border-l border-zinc-800/80 space-y-0.5 animate-in fade-in duration-100">
-          {subdirs.map(sub => (
-            <RootTreeNode
-              key={sub}
-              path={sub}
-              currentPath={currentPath}
-              onSelectPath={onSelectPath}
-              apiBase={apiBase}
-            />
-          ))}
-        </div>
-      )}
+      {open && children && children.map((c) => (
+        <TreeNode key={c} path={c} label={c.split('/').filter(Boolean).pop()} depth={depth + 1} current={current} onOpen={onOpen} load={load} />
+      ))}
     </div>
   );
 }
 
-export default function FileManagerV2({ showToast, standalone = false, apiBase = '/api/files', jailRoot = '', dashboardHref }) {
+function NameDialog({ state, onClose, onSubmit }) {
+  const [value, setValue] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (state) setValue(state.initial || ''); }, [state]);
+  return (
+    <Dialog open={!!state} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{state?.title}</DialogTitle>
+          {state?.description && <DialogDescription>{state.description}</DialogDescription>}
+        </DialogHeader>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setBusy(true);
+            try { await onSubmit(value.trim()); onClose(); } catch { /* toast shown by caller */ }
+            setBusy(false);
+          }}
+          className="space-y-4"
+        >
+          <div className="space-y-1.5">
+            <Label htmlFor="fm-name">{state?.label || 'Name'}</Label>
+            <Input id="fm-name" value={value} onChange={(e) => setValue(e.target.value)} className="font-mono" autoFocus onFocus={(e) => {
+              const dot = e.target.value.lastIndexOf('.');
+              if (state?.selectStem && dot > 0) e.target.setSelectionRange(0, dot); else e.target.select();
+            }} placeholder={state?.placeholder} />
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+            <Button type="submit" disabled={!value.trim() || busy || value.includes('/')}>{busy && <Loader2 className="animate-spin" />}{state?.action || 'Save'}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ChmodDialog({ item, jailed, onClose, onSubmit }) {
+  const [mode, setMode] = useState('0644');
+  const [owner, setOwner] = useState('');
+  const [recursive, setRecursive] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (item) {
+      setMode(item.octal_perm ? `0${String(item.octal_perm).slice(-3)}` : (item.is_dir ? '0755' : '0644'));
+      setOwner(item.owner ? `${item.owner}:${item.group || item.owner}` : '');
+      setRecursive(false);
+    }
+  }, [item]);
+  const bits = octalToBits(mode);
+  const who = ['Owner', 'Group', 'Others'];
+  const setBit = (i, k, v) => {
+    const next = bits.map((b, j) => (j === i ? { ...b, [k]: v } : b));
+    setMode(bitsToOctal(next));
+  };
+  return (
+    <Dialog open={!!item} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Permissions</DialogTitle>
+          <DialogDescription className="truncate font-mono">{item?.path}</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div className="overflow-hidden rounded-md border">
+            <div className="grid grid-cols-4 bg-muted/50 px-3 py-2 text-xs font-medium text-muted-foreground">
+              <span />
+              <span className="text-center">Read</span><span className="text-center">Write</span><span className="text-center">Execute</span>
+            </div>
+            {who.map((w, i) => (
+              <div key={w} className="grid grid-cols-4 items-center border-t px-3 py-2 text-sm">
+                <span>{w}</span>
+                {['r', 'w', 'x'].map((k) => (
+                  <span key={k} className="flex justify-center"><Checkbox checked={bits[i][k]} onCheckedChange={(v) => setBit(i, k, !!v)} /></span>
+                ))}
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="fm-mode">Numeric</Label>
+              <Input id="fm-mode" value={mode} onChange={(e) => setMode(e.target.value.replace(/[^0-7]/g, '').slice(0, 4))} className="font-mono" />
+            </div>
+            {!jailed && (
+              <div className="space-y-1.5">
+                <Label htmlFor="fm-owner">Owner:group</Label>
+                <Input id="fm-owner" value={owner} onChange={(e) => setOwner(e.target.value)} className="font-mono" placeholder="www-data:www-data" />
+              </div>
+            )}
+          </div>
+          {item?.is_dir && (
+            <label className="flex items-center justify-between gap-3 rounded-md border p-3 text-sm">
+              <span>Apply to everything inside</span>
+              <Switch checked={recursive} onCheckedChange={setRecursive} />
+            </label>
+          )}
+          <p className="text-xs text-muted-foreground">Usual values: folders 755, files 644, config files with secrets 600.</p>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button
+            disabled={busy || !/^0?[0-7]{3}$/.test(mode)}
+            onClick={async () => {
+              setBusy(true);
+              const [o, g] = owner.split(':');
+              try { await onSubmit({ path: item.path, mode, owner: jailed ? '' : o || '', group: jailed ? '' : g || '', recursive }); onClose(); } catch { /* toast */ }
+              setBusy(false);
+            }}
+          >
+            {busy && <Loader2 className="animate-spin" />}Apply
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ContextMenu({ menu, onClose, children }) {
+  const ref = useRef(null);
+  const [pos, setPos] = useState({ x: 0, y: 0 });
+  useEffect(() => {
+    if (!menu) return undefined;
+    const el = ref.current;
+    const w = el?.offsetWidth || 220;
+    const h = el?.offsetHeight || 300;
+    setPos({ x: Math.min(menu.x, window.innerWidth - w - 8), y: Math.min(menu.y, window.innerHeight - h - 8) });
+    const close = (e) => { if (!ref.current?.contains(e.target)) onClose(); };
+    const esc = (e) => e.key === 'Escape' && onClose();
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', esc);
+    window.addEventListener('blur', onClose);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', esc);
+      window.removeEventListener('blur', onClose);
+    };
+  }, [menu, onClose]);
+  if (!menu) return null;
+  return (
+    <div ref={ref} className="fixed z-50 min-w-[13rem] rounded-md border bg-popover p-1 text-popover-foreground shadow-lg animate-in fade-in-0 zoom-in-95" style={{ left: pos.x, top: pos.y }} role="menu">
+      {children}
+    </div>
+  );
+}
+
+function MenuItem({ icon: Icon, label, shortcut, onClick, danger, disabled }) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      disabled={disabled}
+      onClick={onClick}
+      className={cn('flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none transition-colors hover:bg-accent focus:bg-accent disabled:pointer-events-none disabled:opacity-40', danger && 'text-destructive')}
+    >
+      <Icon className="h-4 w-4 opacity-70" />
+      <span className="flex-1">{label}</span>
+      {shortcut && <span className="text-[10px] tracking-widest text-muted-foreground">{shortcut}</span>}
+    </button>
+  );
+}
+
+const MenuSep = () => <div className="-mx-1 my-1 h-px bg-border" />;
+
+// ── main ─────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * FileManagerV2: the panel file manager (root: whole server under /var/www/sites by default;
+ * client portal: jailed to the account home). Uploads stream with live progress; drop files
+ * or whole folders anywhere on the list.
+ */
+export default function FileManagerV2({ showToast, apiBase = '/api/files', jailRoot = '', dashboardHref }) {
   const jailed = Boolean(jailRoot);
   const homePath = jailed ? String(jailRoot).replace(/\/+$/, '') : '/var/www/sites';
-  const dashLink = dashboardHref || (jailed ? '/' : '/filemanager');
-  const jailUser = jailed ? homePath.split('/').filter(Boolean).pop() : '';
+  const dashLink = dashboardHref || '/';
+  const toast = useCallback((msg, kind = 'success') => showToast?.(msg, kind), [showToast]);
 
-  // ?path= opens a given folder (e.g. a site's document root from the Websites page).
-  // The server still enforces the jail; this only avoids starting outside it.
-  const [currentPath, setCurrentPath] = useState(() => {
+  const initialPath = useMemo(() => {
     const want = new URLSearchParams(window.location.search).get('path');
     if (!want || !want.startsWith('/') || want.includes('..')) return homePath;
     if (jailed && want !== homePath && !want.startsWith(`${homePath}/`)) return homePath;
     return want.replace(/\/+$/, '') || homePath;
-  });
-  const [files, setFiles] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [selectedItems, setSelectedItems] = useState([]);
-  const [searchFilter, setSearchFilter] = useState('');
-  const [rootSubdirs, setRootSubdirs] = useState([]);
-  const [isEditingPath, setIsEditingPath] = useState(false);
-  const [pathInputVal, setPathInputVal] = useState(currentPath);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Sorting: { field: 'name' | 'size' | 'mod_time' | 'mime_type', asc: boolean }
-  const [sortConfig, setSortConfig] = useState({ field: 'name', asc: true });
-
-  // Clipboard Buffer: { action: 'copy' | 'cut', sources: [] }
+  const [path, setPath] = useState(initialPath);
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [selected, setSelected] = useState(new Set());
+  const [anchor, setAnchor] = useState(null);
+  const [filter, setFilter] = useState('');
+  const [sort, setSort] = useState({ key: 'name', asc: true });
+  const [view, setView] = useState(() => localStorage.getItem('akp_fm_view') || 'list');
+  const [showHidden, setShowHidden] = useState(() => localStorage.getItem('akp_fm_hidden') !== '0');
   const [clipboard, setClipboard] = useState(null);
+  const [menu, setMenu] = useState(null);
+  const [editingPath, setEditingPath] = useState(false);
+  const [pathInput, setPathInput] = useState(initialPath);
+  const [dragOver, setDragOver] = useState(false);
+  const [sidebar, setSidebar] = useState(true);
 
-  // Custom Context Menu State
-  const [contextMenu, setContextMenu] = useState(null);
+  const [tabs, setTabs] = useState([]);
+  const [activeTab, setActiveTab] = useState(0);
+  const [nameDialog, setNameDialog] = useState(null);
+  const [chmodItem, setChmodItem] = useState(null);
+  const [confirmDelete, setConfirmDelete] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [archiveDialog, setArchiveDialog] = useState(null);
+  const [moveDialog, setMoveDialog] = useState(null);
+  const [remoteDialog, setRemoteDialog] = useState(false);
+  const [gitDialog, setGitDialog] = useState(false);
+  const [grepDialog, setGrepDialog] = useState(false);
+  const [checksum, setChecksum] = useState(null);
+  const [busy, setBusy] = useState('');
 
-  // Multi-Tab Monaco Editor State
-  const [openTabs, setOpenTabs] = useState([]);
-  const [activeTabIdx, setActiveTabIdx] = useState(0);
-  const [isEditorModalOpen, setIsEditorModalOpen] = useState(false);
+  const fileInput = useRef(null);
+  const folderInput = useRef(null);
+  const listRef = useRef(null);
+  const dragDepth = useRef(0);
 
-  // Modals state
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const [newItemName, setNewItemName] = useState('');
-  const [newItemIsDir, setNewItemIsDir] = useState(false);
+  const stats = useQuery({
+    queryKey: ['client', 'stats'],
+    queryFn: () => api.get('/api/client/stats').then((r) => r.data),
+    enabled: jailed,
+    refetchInterval: 60_000,
+  });
 
-  const [isRenameOpen, setIsRenameOpen] = useState(false);
-  const [renameTarget, setRenameTarget] = useState(null);
-  const [renameNewName, setRenameNewName] = useState('');
-
-  const [isArchiveModalOpen, setIsArchiveModalOpen] = useState(false);
-  const [archiveName, setArchiveName] = useState('archive.zip');
-  const [archiveFormat, setArchiveFormat] = useState('zip');
-
-  const [isRemoteDownloadOpen, setIsRemoteDownloadOpen] = useState(false);
-  const [remoteUrl, setRemoteUrl] = useState('');
-  const [remoteFilename, setRemoteFilename] = useState('');
-
-  const [isGrepOpen, setIsGrepOpen] = useState(false);
-  const [grepQuery, setGrepQuery] = useState('');
-  const [grepResults, setGrepResults] = useState([]);
-  const [isGrepSearching, setIsGrepSearching] = useState(false);
-
-  const [isChmodOpen, setIsChmodOpen] = useState(false);
-  const [chmodTarget, setChmodTarget] = useState(null);
-  const [chmodMode, setChmodMode] = useState('0755');
-  const [chmodOwner, setChmodOwner] = useState(jailUser || 'www-data');
-  const [chmodGroup, setChmodGroup] = useState(jailUser || 'www-data');
-  const [chmodRecursive, setChmodRecursive] = useState(false);
-
-  const [isChecksumOpen, setIsChecksumOpen] = useState(false);
-  const [checksumData, setChecksumData] = useState(null);
-  const [checksumFile, setChecksumFile] = useState(null);
-
-  const [imagePreview, setImagePreview] = useState(null);
-  const [isPathPickerOpen, setIsPathPickerOpen] = useState(false);
-  const [pickerTargetDir, setPickerTargetDir] = useState('/var/www/sites');
-  const [pickerSources, setPickerSources] = useState([]);
-  const [pickerMode, setPickerMode] = useState('copy');
-
-  const fileInputRef = useRef(null);
-
-  // Fetch Root Directories for full / tree
-  const fetchRootTree = async () => {
+  const call = useCallback(async (endpoint, body) => {
     try {
-      const res = await fetch(`${apiBase}/subdirs?path=${encodeURIComponent(jailed ? homePath : '/')}`);
-      if (res.ok) {
-        const json = await res.json();
-        setRootSubdirs(json.data || []);
+      return body === undefined ? await api.get(`${apiBase}${endpoint}`) : await api.post(`${apiBase}${endpoint}`, body);
+    } catch (e) {
+      toast(e.message, 'error');
+      throw e;
+    }
+  }, [apiBase, toast]);
+
+  const load = useCallback(async (target = path, { quiet } = {}) => {
+    if (!quiet) setLoading(true);
+    setError('');
+    try {
+      const r = await api.get(`${apiBase}?path=${encodeURIComponent(target)}`);
+      const p = r.current_path || target;
+      setItems(r.data || []);
+      setPath(p);
+      setPathInput(p);
+      if (p !== path) {
+        setSelected(new Set());
+        setAnchor(null);
+        setFilter('');
+        const url = new URL(window.location.href);
+        url.searchParams.set('path', p);
+        window.history.replaceState(null, '', url);
       }
     } catch (e) {
-      console.error(e);
+      setError(e.message);
+      if (!quiet) toast(e.message, 'error');
     }
-  };
+    setLoading(false);
+  }, [apiBase, path, toast]);
 
-  const fetchFiles = async (path = currentPath) => {
-    setLoading(true);
-    setSelectedItems([]);
-    setContextMenu(null);
-    try {
-      const res = await fetch(`${apiBase}?path=${encodeURIComponent(path)}`);
-      if (res.ok) {
-        const json = await res.json();
-        setFiles(json.data || []);
-        setCurrentPath(json.current_path || path);
-        setPathInputVal(json.current_path || path);
-      } else {
-        const json = await res.json();
-        showToast(json.message || 'Cannot read directory', 'error');
-      }
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setLoading(false);
+  useEffect(() => { load(initialPath); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const refresh = useCallback(() => load(path, { quiet: true }), [load, path]);
+  const loadSubdirs = useCallback(async (p) => {
+    const r = await api.get(`${apiBase}/subdirs?path=${encodeURIComponent(p)}`);
+    return r.data || [];
+  }, [apiBase]);
+
+  const uploads = useUploads({
+    apiBase,
+    onUploaded: (dest) => { if (dest === path || dest.startsWith(`${path}/`)) refresh(); },
+  });
+
+  // ── derived ──
+  const visible = useMemo(() => {
+    let list = items;
+    if (!showHidden) list = list.filter((i) => !i.name.startsWith('.'));
+    if (filter) {
+      const f = filter.toLowerCase();
+      list = list.filter((i) => i.name.toLowerCase().includes(f));
     }
-  };
-
-  useEffect(() => {
-    fetchFiles(currentPath);
-    fetchRootTree();
-  }, []);
-
-  useEffect(() => {
-    const handleOutsideClick = () => setContextMenu(null);
-    window.addEventListener('click', handleOutsideClick);
-    return () => window.removeEventListener('click', handleOutsideClick);
-  }, []);
-
-  const handleOpenFolder = (path) => {
-    if (jailed) {
-      const clean = String(path || '').replace(/\/+$/, '') || homePath;
-      if (clean !== homePath && !clean.startsWith(`${homePath}/`)) {
-        showToast('Access denied: you cannot leave your home directory', 'error');
-        return;
-      }
-    }
-    fetchFiles(path);
-  };
-
-  const handleGoUp = () => {
-    if (jailed && (currentPath === homePath || currentPath === `${homePath}/`)) {
-      return;
-    }
-    const parts = currentPath.split('/').filter(Boolean);
-    if (parts.length > 0) {
-      parts.pop();
-      const parent = '/' + parts.join('/');
-      if (jailed && (!parent.startsWith(homePath) || parent === '/')) {
-        fetchFiles(homePath);
-        return;
-      }
-      fetchFiles(parent || (jailed ? homePath : '/'));
-    }
-  };
-
-  const handlePathInputSubmit = (e) => {
-    e.preventDefault();
-    setIsEditingPath(false);
-    handleOpenFolder(pathInputVal);
-  };
-
-  // Right-Click Context Menu Trigger
-  const handleContextMenu = (e, item) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setContextMenu({
-      x: e.clientX,
-      y: e.clientY,
-      item,
+    const dir = sort.asc ? 1 : -1;
+    return [...list].sort((a, b) => {
+      if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+      let r = 0;
+      if (sort.key === 'size') r = (a.size || 0) - (b.size || 0);
+      else if (sort.key === 'mod_time') r = new Date(a.mod_time) - new Date(b.mod_time);
+      else if (sort.key === 'type') r = fileKind(a).localeCompare(fileKind(b)) || a.name.localeCompare(b.name);
+      else r = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+      return r * dir;
     });
-  };
+  }, [items, filter, sort, showHidden]);
 
-  // Double-Click Handler
-  const handleItemDoubleClick = (item) => {
-    if (item.is_dir) {
-      handleOpenFolder(item.path);
-    } else {
-      handleOpenFile(item);
-    }
-  };
+  const selectedItems = useMemo(() => visible.filter((i) => selected.has(i.path)), [visible, selected]);
+  const single = selectedItems.length === 1 ? selectedItems[0] : null;
+  const atHome = jailed ? path === homePath : parentOf(path) === '/';
 
-  // Open file in Monaco Multi-Tab Editor
-  const handleOpenFile = async (file) => {
-    if (file.is_image) {
-      setImagePreview(file);
+  // ── navigation ──
+  const open = (p) => {
+    if (jailed && p !== homePath && !p.startsWith(`${homePath}/`)) {
+      toast('That folder is outside your home directory', 'error');
       return;
     }
+    load(p);
+  };
+  const goUp = () => { if (!atHome) open(parentOf(path)); };
 
-    const existingIdx = openTabs.findIndex(t => t.path === file.path);
-    if (existingIdx !== -1) {
-      setActiveTabIdx(existingIdx);
-      setIsEditorModalOpen(true);
+  const crumbs = useMemo(() => {
+    const base = jailed ? homePath : '';
+    const rest = path.slice(base.length).split('/').filter(Boolean);
+    const out = [{ label: jailed ? 'Home' : '/', path: jailed ? homePath : '/' }];
+    let acc = base;
+    rest.forEach((seg) => { acc = `${acc}/${seg}`; out.push({ label: seg, path: acc }); });
+    return out;
+  }, [path, homePath, jailed]);
+
+  // ── selection ──
+  const clickItem = (e, item, index) => {
+    if (e.shiftKey && anchor != null) {
+      const [a, b] = [Math.min(anchor, index), Math.max(anchor, index)];
+      setSelected(new Set(visible.slice(a, b + 1).map((i) => i.path)));
       return;
     }
+    if (e.ctrlKey || e.metaKey) {
+      const next = new Set(selected);
+      if (next.has(item.path)) next.delete(item.path); else next.add(item.path);
+      setSelected(next);
+      setAnchor(index);
+      return;
+    }
+    setSelected(new Set([item.path]));
+    setAnchor(index);
+  };
+  const toggleOne = (item, index) => {
+    const next = new Set(selected);
+    if (next.has(item.path)) next.delete(item.path); else next.add(item.path);
+    setSelected(next);
+    setAnchor(index);
+  };
 
+  // ── actions ──
+  const openItem = async (item) => {
+    if (item.is_dir) { open(item.path); return; }
+    const k = fileKind(item);
+    if (k === 'image' && item.name.toLowerCase().split('.').pop() !== 'svg') { showPreview(item); return; } // eslint-disable-line no-use-before-define
+    if (k === 'archive') { setSelected(new Set([item.path])); return; }
+    if (!isEditable(item)) { download(item); return; } // eslint-disable-line no-use-before-define
+    const existing = tabs.findIndex((t) => t.path === item.path);
+    if (existing >= 0) { setActiveTab(existing); return; }
+    if (item.size > 5 * 1024 * 1024) { toast('Files over 5 MB open faster after downloading', 'error'); return; }
+    setBusy('Opening…');
     try {
-      const res = await fetch(`${apiBase}/read?path=${encodeURIComponent(file.path)}`);
-      if (res.ok) {
-        const json = await res.json();
-        const newTab = {
-          path: file.path,
-          name: file.name,
-          extension: file.extension,
-          content: json.content || '',
-          originalContent: json.content || '',
-          isDirty: false,
-        };
-        setOpenTabs(prev => [...prev, newTab]);
-        setActiveTabIdx(openTabs.length);
-        setIsEditorModalOpen(true);
-      }
-    } catch (err) {
-      showToast('Cannot read file contents', 'error');
-    }
+      const r = await api.get(`${apiBase}/read?path=${encodeURIComponent(item.path)}`);
+      const content = r.content ?? '';
+      setTabs((t) => [...t, { path: item.path, name: item.name, content, saved: content }]);
+      setActiveTab(tabs.length);
+    } catch (e) { toast(e.message, 'error'); }
+    setBusy('');
   };
 
-  const handleSaveActiveTab = async () => {
-    const tab = openTabs[activeTabIdx];
-    if (!tab) return;
+  const saveTab = async (i) => {
+    const t = tabs[i];
+    const r = await call('/save', { path: t.path, content: t.content });
+    setTabs((all) => all.map((x, j) => (j === i ? { ...x, saved: x.content } : x)));
+    toast(r.message || `${t.name} saved`);
+    refresh();
+  };
 
+  const download = (item) => {
+    const a = document.createElement('a');
+    a.href = `${apiBase}/download?path=${encodeURIComponent(item.path)}`;
+    a.download = item.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const showPreview = async (item) => {
     try {
-      const res = await fetch(`${apiBase}/save`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          path: tab.path,
-          content: tab.content,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.message);
-      showToast(json.message);
-
-      setOpenTabs(prev => prev.map((t, idx) => idx === activeTabIdx ? { ...t, originalContent: t.content, isDirty: false } : t));
-      fetchFiles(currentPath);
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
+      const res = await request(`${apiBase}/download?path=${encodeURIComponent(item.path)}`, { raw: true });
+      if (!res.ok) throw new Error(`Cannot load image (HTTP ${res.status})`);
+      const blob = await res.blob();
+      setPreview({ item, url: URL.createObjectURL(blob) });
+    } catch (e) { toast(e.message, 'error'); }
   };
 
-  const handleCloseTab = (idx, e) => {
-    e.stopPropagation();
-    setOpenTabs(prev => prev.filter((_, i) => i !== idx));
-    if (activeTabIdx >= idx && activeTabIdx > 0) {
-      setActiveTabIdx(activeTabIdx - 1);
+  const createItem = (isDir) => setNameDialog({
+    title: isDir ? 'New folder' : 'New file',
+    label: isDir ? 'Folder name' : 'File name',
+    placeholder: isDir ? 'assets' : 'index.php',
+    action: 'Create',
+    submit: async (name) => {
+      await call('/create', { path: joinPath(path, name), name: '', is_dir: isDir });
+      toast(`${isDir ? 'Folder' : 'File'} ${name} created`);
+      await refresh();
+    },
+  });
+
+  const renameItem = (item) => setNameDialog({
+    title: `Rename ${item.is_dir ? 'folder' : 'file'}`,
+    initial: item.name,
+    selectStem: !item.is_dir,
+    action: 'Rename',
+    submit: async (name) => {
+      if (name === item.name) return;
+      await call('/rename', { old_path: item.path, new_path: joinPath(parentOf(item.path), name) });
+      toast(`Renamed to ${name}`);
+      await refresh();
+    },
+  });
+
+  const deleteItems = async (list) => {
+    setBusy(`Deleting ${list.length} ${list.length === 1 ? 'item' : 'items'}…`);
+    let ok = 0;
+    for (const it of list) {
+      try { await call('/delete', { path: it.path }); ok += 1; } catch { /* reported */ } // eslint-disable-line no-await-in-loop
     }
-    if (openTabs.length <= 1) {
-      setIsEditorModalOpen(false);
-    }
+    setBusy('');
+    if (ok) toast(`${ok} ${ok === 1 ? 'item' : 'items'} deleted`);
+    setSelected(new Set());
+    refresh();
   };
 
-  // Copy / Cut to Clipboard
-  const handleClipboardAction = (sources, action) => {
-    setClipboard({ action, sources });
-    showToast(`${sources.length} item(s) ${action === 'copy' ? 'copied' : 'cut'} to clipboard`);
-  };
-
-  // Paste from Clipboard
-  const handlePasteClipboard = async () => {
-    if (!clipboard || clipboard.sources.length === 0) return;
-    const endpoint = clipboard.action === 'copy' ? `${apiBase}/copy` : `${apiBase}/move`;
+  const paste = async () => {
+    if (!clipboard) return;
+    setBusy(clipboard.mode === 'cut' ? 'Moving…' : 'Copying…');
     try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          dest_dir: currentPath,
-          sources: clipboard.sources,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.message);
-      showToast(json.message);
-      if (clipboard.action === 'cut') setClipboard(null);
-      fetchFiles(currentPath);
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
+      const r = await call(clipboard.mode === 'cut' ? '/move' : '/copy', { dest_dir: path, sources: clipboard.paths });
+      toast(r.message || 'Done');
+      if (clipboard.mode === 'cut') setClipboard(null);
+    } catch { /* toast */ }
+    setBusy('');
+    refresh();
   };
 
-  const handleOpenPathPicker = (sources, mode) => {
-    setPickerSources(sources);
-    setPickerMode(mode);
-    setPickerTargetDir(currentPath);
-    setIsPathPickerOpen(true);
+  const duplicate = async (item) => {
+    try { await call('/duplicate', { path: item.path }); toast(`${item.name} duplicated`); refresh(); } catch { /* toast */ }
   };
 
-  const handleExecutePickerAction = async () => {
-    if (pickerSources.length === 0) return;
-    const endpoint = pickerMode === 'copy' ? `${apiBase}/copy` : `${apiBase}/move`;
+  const extract = async (item) => {
+    setBusy(`Extracting ${item.name}…`);
+    try { const r = await call('/extract', { archive_path: item.path, dest_dir: path }); toast(r.message || 'Extracted'); } catch { /* toast */ }
+    setBusy('');
+    refresh();
+  };
+
+  const fixPermissions = async (list) => {
+    setBusy('Fixing permissions…');
     try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          dest_dir: pickerTargetDir,
-          sources: pickerSources,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.message);
-      showToast(json.message);
-      setIsPathPickerOpen(false);
-      fetchFiles(currentPath);
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
+      const r = await call('/permissions', { path, paths: list.map((i) => i.path) });
+      toast(r.message || 'Permissions fixed');
+    } catch { /* toast */ }
+    setBusy('');
+    refresh();
   };
 
-  const handleCreateItem = async (e) => {
+  const dirSize = async (item) => {
+    try {
+      const r = await api.get(`${apiBase}/dirsize?path=${encodeURIComponent(item.path)}`);
+      toast(`${item.name}: ${r.size}`);
+    } catch (e) { toast(e.message, 'error'); }
+  };
+
+  const showChecksum = async (item) => {
+    try {
+      const r = await api.get(`${apiBase}/checksum?path=${encodeURIComponent(item.path)}`);
+      setChecksum({ item, sums: r.data || {} });
+    } catch (e) { toast(e.message, 'error'); }
+  };
+
+  const startUploads = (fileList, relKey) => {
+    const entries = Array.from(fileList || []).map((file) => {
+      const rel = relKey ? file.webkitRelativePath || '' : '';
+      const sub = rel ? rel.split('/').slice(0, -1).join('/') : '';
+      return { file, rel, dest: sub ? joinPath(path, sub) : path };
+    });
+    if (!entries.length) return;
+    const free = stats.data?.disk_quota_mb ? (stats.data.disk_quota_mb - stats.data.disk_used_mb) * 1024 * 1024 : Infinity;
+    const total = entries.reduce((a, e) => a + e.file.size, 0);
+    if (total > free) toast(`These files (${humanSize(total)}) are larger than the space left on your plan (${humanSize(Math.max(0, free))}) — some will fail`, 'error');
+    uploads.add(entries);
+  };
+
+  const onDrop = async (e) => {
     e.preventDefault();
-    if (!newItemName) return;
-    const fullPath = `${currentPath}/${newItemName}`;
-    try {
-      const res = await fetch(`${apiBase}/create`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          path: fullPath,
-          is_dir: newItemIsDir,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.message);
-      showToast(json.message);
-      setIsCreateOpen(false);
-      setNewItemName('');
-      fetchFiles(currentPath);
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
+    dragDepth.current = 0;
+    setDragOver(false);
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    const found = await filesFromDrop(e.dataTransfer);
+    const entries = found.map(({ file, rel }) => {
+      const sub = rel ? rel.split('/').slice(0, -1).join('/') : '';
+      return { file, rel, dest: sub ? joinPath(path, sub) : path };
+    });
+    if (entries.length) uploads.add(entries);
   };
 
-  const handleRenameSubmit = async (e) => {
-    e.preventDefault();
-    if (!renameTarget || !renameNewName) return;
-    const newPath = `${currentPath}/${renameNewName}`;
-    try {
-      const res = await fetch(`${apiBase}/rename`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          old_path: renameTarget.path,
-          new_path: newPath,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.message);
-      showToast(json.message);
-      setIsRenameOpen(false);
-      setRenameTarget(null);
-      fetchFiles(currentPath);
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  };
+  // ── keyboard ──
+  useEffect(() => {
+    const onKey = (e) => {
+      const tag = (e.target?.tagName || '').toLowerCase();
+      if (['input', 'textarea', 'select'].includes(tag) || e.target?.isContentEditable) return;
+      if (document.querySelector('[role="dialog"]') || tabs.length) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === 'a') { e.preventDefault(); setSelected(new Set(visible.map((i) => i.path))); }
+      else if (mod && e.key.toLowerCase() === 'c' && selectedItems.length) { setClipboard({ mode: 'copy', paths: selectedItems.map((i) => i.path) }); toast(`${selectedItems.length} copied`); }
+      else if (mod && e.key.toLowerCase() === 'x' && selectedItems.length) { setClipboard({ mode: 'cut', paths: selectedItems.map((i) => i.path) }); toast(`${selectedItems.length} cut`); }
+      else if (mod && e.key.toLowerCase() === 'v' && clipboard) { e.preventDefault(); paste(); }
+      else if (e.key === 'Delete' && selectedItems.length) setConfirmDelete(selectedItems);
+      else if (e.key === 'F2' && single) renameItem(single);
+      else if (e.key === 'Enter' && single) openItem(single);
+      else if (e.key === 'Backspace') { e.preventDefault(); goUp(); }
+      else if (e.key === 'Escape') setSelected(new Set());
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }); // re-bound every render on purpose: handlers read the latest state
 
-  const handleDeleteItem = async (item) => {
-    if (!confirm(`Delete '${item.name}'?`)) return;
-    try {
-      const res = await fetch(`${apiBase}/delete`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: item.path }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.message);
-      showToast(json.message);
-      fetchFiles(currentPath);
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  };
-
-  const handleBulkDelete = async () => {
-    if (selectedItems.length === 0) return;
-    if (!confirm(`Delete ${selectedItems.length} selected item(s)?`)) return;
-    for (const p of selectedItems) {
-      try {
-        await fetch(`${apiBase}/delete`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: p }),
-        });
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    showToast(`${selectedItems.length} items deleted`);
-    fetchFiles(currentPath);
-  };
-
-  const handleArchive = async (e) => {
-    e.preventDefault();
-    if (selectedItems.length === 0) return;
-    const destArchive = `${currentPath}/${archiveName}`;
-    try {
-      const res = await fetch(`${apiBase}/archive`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          dest_archive: destArchive,
-          format: archiveFormat,
-          items: selectedItems,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.message);
-      showToast(json.message);
-      setIsArchiveModalOpen(false);
-      fetchFiles(currentPath);
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  };
-
-  const handleExtract = async (file) => {
-    try {
-      const res = await fetch(`${apiBase}/extract`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          archive_path: file.path,
-          dest_dir: currentPath,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.message);
-      showToast(json.message);
-      fetchFiles(currentPath);
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  };
-
-  const handleRemoteDownload = async (e) => {
-    e.preventDefault();
-    try {
-      const res = await fetch(`${apiBase}/remote-download`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          url: remoteUrl,
-          dest_dir: currentPath,
-          filename: remoteFilename,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.message);
-      showToast(json.message);
-      setIsRemoteDownloadOpen(false);
-      setRemoteUrl('');
-      setRemoteFilename('');
-      fetchFiles(currentPath);
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  };
-
-  const handleGrepSearch = async (e) => {
-    e.preventDefault();
-    setIsGrepSearching(true);
-    try {
-      const res = await fetch(`${apiBase}/grep`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          dir_path: currentPath,
-          query: grepQuery,
-        }),
-      });
-      const json = await res.json();
-      setGrepResults(json.data || []);
-    } catch (err) {
-      showToast('Grep search failed', 'error');
-    } finally {
-      setIsGrepSearching(false);
-    }
-  };
-
-  const handleShowChecksum = async (file) => {
-    setChecksumFile(file);
-    try {
-      const res = await fetch(`${apiBase}/checksum?path=${encodeURIComponent(file.path)}`);
-      const json = await res.json();
-      if (res.ok) {
-        setChecksumData(json.data);
-        setIsChecksumOpen(true);
-      }
-    } catch (err) {
-      showToast('Cannot calculate checksum', 'error');
-    }
-  };
-
-  const handleFixPermissions = async () => {
-    const targets = selectedItems.length > 0 ? selectedItems : [currentPath];
-    try {
-      const res = await fetch(`${apiBase}/permissions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: currentPath, paths: targets }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.message);
-      showToast(json.message);
-      fetchFiles(currentPath);
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  };
-
-  const handleSaveChmod = async (e) => {
-    e.preventDefault();
-    if (!chmodTarget) return;
-    try {
-      const res = await fetch(`${apiBase}/chmod`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          path: chmodTarget.path,
-          mode: chmodMode,
-          owner: chmodOwner,
-          group: chmodGroup,
-          recursive: chmodRecursive,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.message);
-      showToast(json.message);
-      setIsChmodOpen(false);
-      fetchFiles(currentPath);
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  };
-
-  const handleFileUpload = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const data = new FormData();
-    data.append('file', file);
-    data.append('dest_dir', currentPath);
-
-    try {
-      const res = await fetch(`${apiBase}/upload`, {
-        method: 'POST',
-        body: data,
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.message);
-      showToast(json.message);
-      fetchFiles(currentPath);
-    } catch (err) {
-      showToast(err.message, 'error');
-    }
-  };
-
-  const selectAll = () => setSelectedItems(files.map(f => f.path));
-  const selectNone = () => setSelectedItems([]);
-
-  const toggleSelectItem = (path) => {
-    setSelectedItems(prev =>
-      prev.includes(path) ? prev.filter(p => p !== path) : [...prev, path]
+  // ── menus ──
+  const itemActions = (item) => {
+    const list = selected.has(item.path) && selectedItems.length > 1 ? selectedItems : [item];
+    const many = list.length > 1;
+    return (
+      <>
+        {!many && <MenuItem icon={item.is_dir ? FolderOpen : isEditable(item) ? Pencil : Eye} label={item.is_dir ? 'Open' : isEditable(item) ? 'Edit' : 'Open'} shortcut="↵" onClick={() => { setMenu(null); openItem(item); }} />}
+        {!many && !item.is_dir && <MenuItem icon={Download} label="Download" onClick={() => { setMenu(null); download(item); }} />}
+        {!many && fileKind(item) === 'archive' && <MenuItem icon={PackageOpen} label="Extract here" onClick={() => { setMenu(null); extract(item); }} />}
+        <MenuSep />
+        <MenuItem icon={Copy} label={many ? `Copy ${list.length} items` : 'Copy'} shortcut="Ctrl C" onClick={() => { setMenu(null); setClipboard({ mode: 'copy', paths: list.map((i) => i.path) }); }} />
+        <MenuItem icon={Scissors} label="Cut" shortcut="Ctrl X" onClick={() => { setMenu(null); setClipboard({ mode: 'cut', paths: list.map((i) => i.path) }); }} />
+        <MenuItem icon={FolderInput} label="Move or copy to…" onClick={() => { setMenu(null); setMoveDialog({ paths: list.map((i) => i.path), mode: 'move', dest: path }); }} />
+        {!many && <MenuItem icon={CopyPlus} label="Duplicate" onClick={() => { setMenu(null); duplicate(item); }} />}
+        {!many && <MenuItem icon={Pencil} label="Rename" shortcut="F2" onClick={() => { setMenu(null); renameItem(item); }} />}
+        <MenuItem icon={Archive} label="Compress…" onClick={() => { setMenu(null); setArchiveDialog({ paths: list.map((i) => i.path), name: many ? 'archive' : item.name.replace(/\.[^.]+$/, '') }); }} />
+        <MenuSep />
+        {!many && <MenuItem icon={KeyRound} label="Permissions…" onClick={() => { setMenu(null); setChmodItem(item); }} />}
+        <MenuItem icon={Wrench} label="Fix ownership & permissions" onClick={() => { setMenu(null); fixPermissions(list); }} />
+        {!many && item.is_dir && <MenuItem icon={Sigma} label="Calculate size" onClick={() => { setMenu(null); dirSize(item); }} />}
+        {!many && !item.is_dir && <MenuItem icon={ShieldCheck} label="Checksums" onClick={() => { setMenu(null); showChecksum(item); }} />}
+        <MenuSep />
+        <MenuItem icon={Trash2} label={many ? `Delete ${list.length} items` : 'Delete'} shortcut="Del" danger onClick={() => { setMenu(null); setConfirmDelete(list); }} />
+      </>
     );
   };
 
-  const handleSort = (field) => {
-    setSortConfig(prev => ({
-      field,
-      asc: prev.field === field ? !prev.asc : true,
-    }));
-  };
+  const backgroundActions = (
+    <>
+      <MenuItem icon={FolderPlus} label="New folder" onClick={() => { setMenu(null); createItem(true); }} />
+      <MenuItem icon={FilePlus} label="New file" onClick={() => { setMenu(null); createItem(false); }} />
+      <MenuItem icon={Upload} label="Upload files" onClick={() => { setMenu(null); fileInput.current?.click(); }} />
+      <MenuSep />
+      <MenuItem icon={ClipboardPaste} label={clipboard ? `Paste ${clipboard.paths.length} ${clipboard.paths.length === 1 ? 'item' : 'items'}` : 'Paste'} shortcut="Ctrl V" disabled={!clipboard} onClick={() => { setMenu(null); paste(); }} />
+      <MenuItem icon={SquareCheck} label="Select all" shortcut="Ctrl A" onClick={() => { setMenu(null); setSelected(new Set(visible.map((i) => i.path))); }} />
+      <MenuItem icon={RefreshCw} label="Refresh" onClick={() => { setMenu(null); refresh(); }} />
+    </>
+  );
 
-  const mapMonacoLanguage = (ext) => {
-    switch (ext) {
-      case 'php': return 'php';
-      case 'js': case 'jsx': return 'javascript';
-      case 'ts': case 'tsx': return 'typescript';
-      case 'html': return 'html';
-      case 'css': return 'css';
-      case 'json': return 'json';
-      case 'yaml': case 'yml': return 'yaml';
-      case 'sql': return 'sql';
-      case 'py': return 'python';
-      case 'go': return 'go';
-      case 'sh': case 'bash': return 'shell';
-      case 'md': return 'markdown';
-      case 'xml': return 'xml';
-      case 'conf': case 'ini': return 'ini';
-      default: return 'plaintext';
-    }
-  };
+  const sortHeader = (key, label, className) => (
+    <button type="button" onClick={() => setSort((s) => ({ key, asc: s.key === key ? !s.asc : true }))} className={cn('flex items-center gap-1 font-medium hover:text-foreground', className)}>
+      {label}{sort.key === key && <span className="text-[10px]">{sort.asc ? '▲' : '▼'}</span>}
+    </button>
+  );
 
-  const processedFiles = [...files]
-    .filter(f => f.name.toLowerCase().includes(searchFilter.toLowerCase()))
-    .sort((a, b) => {
-      if (a.is_dir && !b.is_dir) return -1;
-      if (!a.is_dir && b.is_dir) return 1;
+  const quickPlaces = jailed
+    ? [{ label: 'Home', path: homePath, icon: Home }, { label: 'Websites', path: `${homePath}/domains`, icon: Globe }]
+    : [{ label: 'Sites', path: '/var/www/sites', icon: Globe }, { label: 'Account homes', path: '/home', icon: Home }, { label: 'Logs', path: '/var/log', icon: FileSearch }];
+  // Root may browse these trees (the server refuses everything else).
+  const treeRoots = jailed
+    ? [{ path: homePath, label: 'Home', icon: Home }]
+    : ['/var/www', '/home', '/etc/nginx', '/etc/apache2', '/etc/akpanel', '/etc/bind', '/var/log', '/opt', '/tmp'].map((p) => ({ path: p, label: p, icon: HardDrive }));
 
-      let valA = a[sortConfig.field];
-      let valB = b[sortConfig.field];
-
-      if (typeof valA === 'string') {
-        valA = valA.toLowerCase();
-        valB = valB.toLowerCase();
-      }
-
-      if (valA < valB) return sortConfig.asc ? -1 : 1;
-      if (valA > valB) return sortConfig.asc ? 1 : -1;
-      return 0;
-    });
-
-  const folderCount = files.filter(f => f.is_dir).length;
-  const fileCount = files.filter(f => !f.is_dir).length;
-  const pathParts = currentPath.split('/').filter(Boolean);
-
-  const activeTab = openTabs[activeTabIdx];
+  const usage = stats.data;
+  const totalSize = visible.reduce((a, i) => a + (i.is_dir ? 0 : i.size || 0), 0);
 
   return (
-    <div className={`flex flex-col ${jailed ? 'h-full w-full' : 'h-screen w-screen'} bg-[#0a0a0c] select-none text-zinc-100 font-sans antialiased overflow-hidden`}>
+    <div className="flex h-full min-h-0 w-full flex-col bg-background text-foreground">
+      {/* Top bar */}
+      <header className="flex h-14 shrink-0 items-center gap-2 border-b px-3">
+        <Button variant="ghost" size="sm" asChild><a href={dashLink}><ArrowLeft />Dashboard</a></Button>
+        <div className="mx-1 h-6 w-px bg-border" />
+        <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setSidebar((s) => !s)} aria-label="Toggle folders"><FolderTree className="h-4 w-4" /></Button>
+        <Button variant="ghost" size="icon" className="h-8 w-8" onClick={goUp} disabled={atHome} aria-label="Up one folder"><ArrowUp className="h-4 w-4" /></Button>
+        {editingPath ? (
+          <form onSubmit={(e) => { e.preventDefault(); setEditingPath(false); open(pathInput.replace(/\/+$/, '') || '/'); }} className="min-w-0 flex-1">
+            <Input value={pathInput} onChange={(e) => setPathInput(e.target.value)} onBlur={() => setEditingPath(false)} autoFocus className="h-8 font-mono text-xs" />
+          </form>
+        ) : (
+          <nav className="flex min-w-0 flex-1 items-center overflow-x-auto rounded-md border bg-muted/30 px-1.5 py-1" onDoubleClick={() => setEditingPath(true)} title="Double-click to type a path">
+            {crumbs.map((c, i) => (
+              <span key={c.path} className="flex shrink-0 items-center">
+                {i > 0 && <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />}
+                <button type="button" onClick={() => (c.path === '/' && !jailed ? setEditingPath(true) : open(c.path))} className={cn('rounded px-1.5 py-0.5 font-mono text-xs hover:bg-muted', i === crumbs.length - 1 ? 'font-semibold' : 'text-muted-foreground')}>
+                  {i === 0 && jailed ? <span className="flex items-center gap-1"><Home className="h-3 w-3" />{c.label}</span> : c.label}
+                </button>
+              </span>
+            ))}
+          </nav>
+        )}
+        <div className="relative hidden w-56 md:block">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter this folder" className="h-8 pl-8 text-xs" />
+          {filter && <button type="button" onClick={() => setFilter('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground" aria-label="Clear filter"><X className="h-3.5 w-3.5" /></button>}
+        </div>
+        <ThemeToggle />
+      </header>
 
-      {/* 1. Top Blue Nav Bar (AKpanel Enterprise Brand Header) */}
-      <header className="bg-[#0e1726] border-b border-blue-900/40 px-4 py-2.5 flex items-center justify-between shadow-md shrink-0 z-20">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-blue-600 to-cyan-400 flex items-center justify-center text-white shadow-md">
-              <FolderTree className="w-4 h-4" />
-            </div>
-            <span className="font-extrabold text-sm text-white tracking-wider">AK<span className="text-blue-400">CONTROL</span></span>
-            <Badge variant="outline" className="text-[9px] px-1.5 py-0 border-blue-500/30 text-blue-400 font-mono">
-              {jailed ? 'Jailed' : 'Full v2'}
-            </Badge>
-          </div>
-
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={handleGoUp}
-            disabled={currentPath === '/' || (jailed && (currentPath === homePath || currentPath === `${homePath}/`))}
-            className="h-7 w-7 p-0 rounded-lg text-zinc-300 hover:text-white hover:bg-blue-900/40"
-          >
-            <ArrowLeft className="w-4 h-4" />
+      {/* Toolbar */}
+      <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b px-3 py-2 [&>*]:shrink-0">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild><Button size="sm"><Upload />Upload<ChevronDown className="opacity-60" /></Button></DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            <DropdownMenuItem onSelect={() => fileInput.current?.click()}><Upload />Files…</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => folderInput.current?.click()}><FolderInput />A whole folder…</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => setRemoteDialog(true)}><Link2 />From a URL…</DropdownMenuItem>
+            {jailed && <DropdownMenuItem onSelect={() => setGitDialog(true)}><GitBranch />Clone a Git repository…</DropdownMenuItem>}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Button size="sm" variant="outline" onClick={() => createItem(true)}><FolderPlus />Folder</Button>
+        <Button size="sm" variant="outline" onClick={() => createItem(false)}><FilePlus />File</Button>
+        {clipboard && (
+          <Button size="sm" variant="outline" onClick={paste} className="border-primary/40">
+            <ClipboardPaste />Paste {clipboard.paths.length}
+            <span role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); setClipboard(null); }} onKeyDown={(e) => e.key === 'Enter' && setClipboard(null)} className="ml-1 rounded p-0.5 hover:bg-muted" aria-label="Clear clipboard"><X className="h-3 w-3" /></span>
           </Button>
+        )}
+        <div className="mx-1 h-6 w-px bg-border" />
+        {selectedItems.length > 0 ? (
+          <>
+            <Badge variant="secondary" className="mr-1">{selectedItems.length} selected</Badge>
+            {single && !single.is_dir && <Button size="sm" variant="ghost" onClick={() => download(single)}><Download />Download</Button>}
+            {single && fileKind(single) === 'archive' && <Button size="sm" variant="ghost" onClick={() => extract(single)}><PackageOpen />Extract</Button>}
+            {single && <Button size="sm" variant="ghost" onClick={() => renameItem(single)}><Pencil />Rename</Button>}
+            <Button size="sm" variant="ghost" onClick={() => setClipboard({ mode: 'copy', paths: selectedItems.map((i) => i.path) })}><Copy />Copy</Button>
+            <Button size="sm" variant="ghost" onClick={() => setClipboard({ mode: 'cut', paths: selectedItems.map((i) => i.path) })}><Scissors />Cut</Button>
+            <Button size="sm" variant="ghost" onClick={() => setArchiveDialog({ paths: selectedItems.map((i) => i.path), name: single ? single.name.replace(/\.[^.]+$/, '') : 'archive' })}><Archive />Compress</Button>
+            {single && <Button size="sm" variant="ghost" onClick={() => setChmodItem(single)}><KeyRound />Permissions</Button>}
+            <Button size="sm" variant="ghost" className="text-destructive hover:text-destructive" onClick={() => setConfirmDelete(selectedItems)}><Trash2 />Delete</Button>
+            <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}><X />Clear</Button>
+          </>
+        ) : (
+          <>
+            <Button size="sm" variant="ghost" onClick={() => setGrepDialog(true)}><FileSearch />Search in files</Button>
+            <Button size="sm" variant="ghost" onClick={() => fixPermissions([{ path }])}><Wrench />Fix permissions</Button>
+          </>
+        )}
+        <div className="ml-auto flex items-center gap-1">
+          {busy && <span className="mr-2 flex items-center gap-1.5 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" />{busy}</span>}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild><Button size="icon" variant="ghost" className="h-8 w-8" aria-label="View options"><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => { const v = !showHidden; setShowHidden(v); localStorage.setItem('akp_fm_hidden', v ? '1' : '0'); }}>
+                <Eye />{showHidden ? 'Hide dotfiles' : 'Show dotfiles'}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setSelected(new Set(visible.map((i) => i.path)))}><SquareCheck />Select all</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <div className="flex rounded-md border p-0.5">
+            <button type="button" onClick={() => { setView('list'); localStorage.setItem('akp_fm_view', 'list'); }} className={cn('rounded p-1', view === 'list' ? 'bg-muted text-foreground' : 'text-muted-foreground')} aria-label="List view"><List className="h-4 w-4" /></button>
+            <button type="button" onClick={() => { setView('grid'); localStorage.setItem('akp_fm_view', 'grid'); }} className={cn('rounded p-1', view === 'grid' ? 'bg-muted text-foreground' : 'text-muted-foreground')} aria-label="Grid view"><LayoutGrid className="h-4 w-4" /></button>
+          </div>
+          <Button size="icon" variant="ghost" className="h-8 w-8" onClick={refresh} aria-label="Refresh"><RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} /></Button>
+        </div>
+        <input ref={fileInput} type="file" multiple className="hidden" onChange={(e) => { startUploads(e.target.files, false); e.target.value = ''; }} />
+        <input ref={folderInput} type="file" multiple className="hidden" webkitdirectory="" directory="" onChange={(e) => { startUploads(e.target.files, true); e.target.value = ''; }} />
+      </div>
 
-          {/* Interactive Breadcrumb Path */}
-          {isEditingPath ? (
-            <form onSubmit={handlePathInputSubmit} className="flex items-center gap-1">
-              <input
-                type="text"
-                autoFocus
-                value={pathInputVal}
-                onChange={(e) => setPathInputVal(e.target.value)}
-                onBlur={() => setIsEditingPath(false)}
-                className="bg-[#0a0f1d] border border-blue-500/50 rounded-lg px-2.5 py-1 text-xs font-mono text-white focus:outline-none w-64"
-              />
-              <button type="submit" className="text-xs text-blue-400 font-bold px-2">Go</button>
-            </form>
-          ) : (
-            <div
-              onClick={() => setIsEditingPath(true)}
-              title="Click to type custom path"
-              className="flex items-center gap-1 overflow-x-auto text-xs font-mono cursor-text"
-            >
-              <button
-                onClick={(e) => { e.stopPropagation(); handleOpenFolder(jailed ? homePath : '/'); }}
-                className="px-2 py-0.5 rounded bg-blue-950/60 border border-blue-800/40 text-blue-300 font-bold hover:bg-blue-900/80"
-              >
-                {jailed ? '~' : '/'}
-              </button>
-              {pathParts.map((part, idx) => {
-                const sub = '/' + pathParts.slice(0, idx + 1).join('/');
-                if (jailed && sub !== homePath && !sub.startsWith(`${homePath}/`)) {
-                  return null;
-                }
-                return (
-                  <React.Fragment key={sub}>
-                    <span className="text-zinc-600 font-bold">/</span>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); handleOpenFolder(sub); }}
-                      className={`px-2 py-0.5 rounded uppercase font-bold text-[11px] transition ${idx === pathParts.length - 1
-                        ? 'bg-blue-600 text-white shadow-sm'
-                        : 'bg-zinc-900/80 border border-zinc-800 text-zinc-300 hover:text-white'
-                        }`}
+      <div className="flex min-h-0 flex-1">
+        {/* Sidebar */}
+        {sidebar && (
+          <aside className="hidden w-60 shrink-0 flex-col border-r md:flex">
+            <div className="space-y-0.5 border-b p-2">
+              {quickPlaces.map((q) => (
+                <button key={q.path} type="button" onClick={() => open(q.path)} className={cn('flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors', path === q.path ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground')}>
+                  <q.icon className="h-3.5 w-3.5" />{q.label}
+                </button>
+              ))}
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-2">
+              {treeRoots.map((r) => (
+                <TreeNode key={r.path} path={r.path} label={r.label} depth={0} current={path} onOpen={open} load={loadSubdirs} icon={r.icon} startOpen={jailed} />
+              ))}
+            </div>
+            {jailed && usage && (
+              <div className="space-y-1.5 border-t p-3 text-xs">
+                <div className="flex justify-between"><span className="text-muted-foreground">Disk</span><span className="tabular">{humanSize((usage.disk_used_mb || 0) * 1024 * 1024)}{usage.disk_quota_mb ? ` of ${humanSize(usage.disk_quota_mb * 1024 * 1024)}` : ''}</span></div>
+                {usage.disk_quota_mb > 0 && (
+                  <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                    <div className={cn('h-full rounded-full', usage.disk_pct >= 90 ? 'bg-destructive' : usage.disk_pct >= 75 ? 'bg-warning' : 'bg-primary')} style={{ width: `${Math.min(100, usage.disk_pct || 0)}%` }} />
+                  </div>
+                )}
+                {usage.status === 'suspended' && <p className="text-destructive">{usage.suspended_reason}. Delete files to free space.</p>}
+              </div>
+            )}
+          </aside>
+        )}
+
+        {/* Listing */}
+        <main
+          ref={listRef}
+          className="relative min-w-0 flex-1 overflow-auto"
+          onContextMenu={(e) => { if (e.target === e.currentTarget || e.target.closest('[data-fm-empty]')) { e.preventDefault(); setSelected(new Set()); setMenu({ x: e.clientX, y: e.clientY, item: null }); } }}
+          onClick={(e) => { if (e.target === e.currentTarget) setSelected(new Set()); }}
+          onDragEnter={(e) => { if (e.dataTransfer?.types?.includes('Files')) { dragDepth.current += 1; setDragOver(true); } }}
+          onDragLeave={() => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragOver(false); }}
+          onDragOver={(e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); }}
+          onDrop={onDrop}
+        >
+          {loading && !items.length ? (
+            <div className="space-y-2 p-4">{Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-9" />)}</div>
+          ) : error && !items.length ? (
+            <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+              <p className="text-sm text-destructive">{error}</p>
+              <Button size="sm" variant="outline" onClick={() => open(homePath)}><Home />Back to {jailed ? 'home' : 'sites'}</Button>
+            </div>
+          ) : !visible.length ? (
+            <div data-fm-empty className="flex h-full min-h-[20rem] flex-col items-center justify-center gap-3 p-8 text-center">
+              <UploadCloud className="h-10 w-10 text-muted-foreground/60" />
+              <div>
+                <p className="font-medium">{filter ? `Nothing matches “${filter}”` : 'This folder is empty'}</p>
+                <p className="text-sm text-muted-foreground">Drop files or folders here, or use Upload.</p>
+              </div>
+              <div className="flex gap-2">
+                <Button size="sm" onClick={() => fileInput.current?.click()}><Upload />Upload files</Button>
+                <Button size="sm" variant="outline" onClick={() => createItem(false)}><FilePlus />New file</Button>
+              </div>
+            </div>
+          ) : view === 'list' ? (
+            <table className="w-full table-fixed text-sm">
+              <thead className="sticky top-0 z-10 bg-background/95 text-xs text-muted-foreground backdrop-blur">
+                <tr className="border-b">
+                  <th className="w-10 px-3 py-2">
+                    <Checkbox
+                      checked={selectedItems.length > 0 && selectedItems.length === visible.length ? true : selectedItems.length ? 'indeterminate' : false}
+                      onCheckedChange={(c) => setSelected(c ? new Set(visible.map((i) => i.path)) : new Set())}
+                      aria-label="Select all"
+                    />
+                  </th>
+                  <th className="px-2 py-2 text-left">{sortHeader('name', 'Name')}</th>
+                  <th className="hidden w-28 px-2 py-2 text-right sm:table-cell">{sortHeader('size', 'Size', 'ml-auto')}</th>
+                  <th className="hidden w-36 px-2 py-2 text-left md:table-cell">{sortHeader('mod_time', 'Modified')}</th>
+                  <th className="hidden w-36 px-2 py-2 text-left lg:table-cell">Permissions</th>
+                  {!jailed && <th className="hidden w-32 px-2 py-2 text-left xl:table-cell">Owner</th>}
+                  <th className="w-10" />
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map((item, index) => {
+                  const sel = selected.has(item.path);
+                  const cut = clipboard?.mode === 'cut' && clipboard.paths.includes(item.path);
+                  return (
+                    <tr
+                      key={item.path}
+                      className={cn('group cursor-default border-b border-border/50 transition-colors', sel ? 'bg-primary/10' : 'hover:bg-muted/50', cut && 'opacity-50')}
+                      onClick={(e) => clickItem(e, item, index)}
+                      onDoubleClick={() => openItem(item)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        if (!sel) { setSelected(new Set([item.path])); setAnchor(index); }
+                        setMenu({ x: e.clientX, y: e.clientY, item });
+                      }}
                     >
-                      {part}
-                    </button>
-                  </React.Fragment>
+                      <td className="px-3 py-1.5" onClick={(e) => { e.stopPropagation(); toggleOne(item, index); }}>
+                        <Checkbox checked={sel} aria-label={`Select ${item.name}`} />
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <ItemIcon item={item} className="h-4 w-4" />
+                          <button type="button" onClick={(e) => { e.stopPropagation(); if (item.is_dir) openItem(item); else clickItem(e, item, index); }} className={cn('truncate text-left', item.is_dir && 'font-medium hover:underline')} title={item.name}>{item.name}</button>
+                        </div>
+                      </td>
+                      <td className="hidden px-2 py-1.5 text-right text-xs tabular text-muted-foreground sm:table-cell">{item.is_dir ? '—' : humanSize(item.size)}</td>
+                      <td className="hidden px-2 py-1.5 text-xs text-muted-foreground md:table-cell" title={item.date_formatted}>{relativeTime(item.mod_time)}</td>
+                      <td className="hidden whitespace-nowrap px-2 py-1.5 font-mono text-xs text-muted-foreground lg:table-cell">{item.octal_perm ? String(item.octal_perm).slice(-3) : ''} <span className="opacity-60">{item.permissions}</span></td>
+                      {!jailed && <td className="hidden truncate px-2 py-1.5 font-mono text-xs text-muted-foreground xl:table-cell">{item.owner}:{item.group}</td>}
+                      <td className="px-1 py-1.5 text-right">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!sel) { setSelected(new Set([item.path])); setAnchor(index); }
+                            const r = e.currentTarget.getBoundingClientRect();
+                            setMenu({ x: r.right - 210, y: r.bottom + 4, item });
+                          }}
+                          className="rounded p-1 text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground group-hover:opacity-100"
+                          aria-label={`Actions for ${item.name}`}
+                        >
+                          <MoreHorizontal className="h-4 w-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          ) : (
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-2 p-3">
+              {visible.map((item, index) => {
+                const sel = selected.has(item.path);
+                return (
+                  <div
+                    key={item.path}
+                    className={cn('flex cursor-default flex-col items-center gap-2 rounded-lg border p-3 text-center transition-colors', sel ? 'border-primary/50 bg-primary/10' : 'border-transparent hover:bg-muted/60')}
+                    onClick={(e) => clickItem(e, item, index)}
+                    onDoubleClick={() => openItem(item)}
+                    onContextMenu={(e) => { e.preventDefault(); if (!sel) setSelected(new Set([item.path])); setMenu({ x: e.clientX, y: e.clientY, item }); }}
+                  >
+                    <ItemIcon item={item} className="h-10 w-10" />
+                    <span className="line-clamp-2 w-full break-all text-xs" title={item.name}>{item.name}</span>
+                    <span className="text-[10px] text-muted-foreground">{item.is_dir ? 'Folder' : humanSize(item.size)}</span>
+                  </div>
                 );
               })}
             </div>
           )}
-        </div>
 
-        {/* Top Right Actions */}
-        <div className="flex items-center gap-2">
-          <div className="relative w-52">
-            <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-2" />
-            <input
-              type="text"
-              placeholder="Search All Files..."
-              value={searchFilter}
-              onChange={(e) => setSearchFilter(e.target.value)}
-              className="w-full bg-[#0a0f1d] border border-blue-900/50 rounded-xl pl-8 pr-3 py-1 text-xs text-white placeholder-zinc-500 focus:outline-none"
-            />
-          </div>
-
-          <a
-            href={dashLink}
-            className="h-7 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-semibold flex items-center gap-1.5 transition"
-          >
-            <Home className="w-3.5 h-3.5" />
-            <span>Dashboard</span>
-          </a>
-        </div>
-      </header>
-
-      {/* 2. Action Buttons Toolbar */}
-      <div className="bg-[#121215] border-b border-zinc-800/80 px-4 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 z-10">
-        <input
-          type="file"
-          ref={fileInputRef}
-          onChange={handleFileUpload}
-          className="hidden"
-        />
-
-        <div className="flex flex-wrap items-center gap-1 text-xs">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => fileInputRef.current?.click()}
-            className="h-7 px-2.5 rounded-lg border-zinc-800 bg-zinc-900 text-zinc-200 gap-1.5 hover:bg-zinc-800 text-xs"
-          >
-            <Upload className="w-3.5 h-3.5 text-blue-400" />
-            <span>Upload</span>
-          </Button>
-
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => { setNewItemIsDir(true); setIsCreateOpen(true); }}
-            className="h-7 px-2.5 rounded-lg border-zinc-800 bg-zinc-900 text-zinc-200 gap-1.5 hover:bg-zinc-800 text-xs"
-          >
-            <FolderPlus className="w-3.5 h-3.5 text-amber-400" />
-            <span>+ Folder</span>
-          </Button>
-
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => { setNewItemIsDir(false); setIsCreateOpen(true); }}
-            className="h-7 px-2.5 rounded-lg border-zinc-800 bg-zinc-900 text-zinc-200 gap-1.5 hover:bg-zinc-800 text-xs"
-          >
-            <FilePlus className="w-3.5 h-3.5 text-cyan-400" />
-            <span>+ File</span>
-          </Button>
-
-          <div className="h-4 w-[1px] bg-zinc-800 mx-1" />
-
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={selectAll}
-            className="h-7 px-2 rounded-lg text-zinc-300 hover:text-white gap-1 text-xs"
-          >
-            <CheckSquare className="w-3.5 h-3.5 text-indigo-400" />
-            <span>All</span>
-          </Button>
-
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={selectNone}
-            className="h-7 px-2 rounded-lg text-zinc-400 hover:text-white gap-1 text-xs"
-          >
-            <Square className="w-3.5 h-3.5" />
-            <span>None</span>
-          </Button>
-
-          {selectedItems.length > 0 && (
-            <>
-              <div className="h-4 w-[1px] bg-zinc-800 mx-1" />
-
-              <Button
-                size="sm"
-                variant="destructive"
-                onClick={handleBulkDelete}
-                className="h-7 px-2.5 rounded-lg bg-rose-950/40 hover:bg-rose-900/60 border border-rose-800/40 text-rose-400 gap-1 text-xs"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Delete ({selectedItems.length})</span>
-              </Button>
-
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => handleClipboardAction(selectedItems, 'copy')}
-                className="h-7 px-2.5 rounded-lg border-zinc-800 bg-zinc-900 text-zinc-200 gap-1 text-xs"
-              >
-                <Copy className="w-3.5 h-3.5 text-blue-400" />
-                <span>Copy</span>
-              </Button>
-
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => handleClipboardAction(selectedItems, 'cut')}
-                className="h-7 px-2.5 rounded-lg border-zinc-800 bg-zinc-900 text-zinc-200 gap-1 text-xs"
-              >
-                <Scissors className="w-3.5 h-3.5 text-amber-400" />
-                <span>Move</span>
-              </Button>
-
-              <Button
-                size="sm"
-                onClick={() => setIsArchiveModalOpen(true)}
-                className="h-7 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold gap-1"
-              >
-                <Archive className="w-3.5 h-3.5" />
-                <span>Compress</span>
-              </Button>
-            </>
+          {dragOver && (
+            <div className="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary bg-primary/10 backdrop-blur-[1px]">
+              <UploadCloud className="h-10 w-10 text-primary" />
+              <p className="font-medium text-primary">Drop to upload into {path.split('/').pop() || '/'}</p>
+              <p className="text-xs text-muted-foreground">Files and whole folders</p>
+            </div>
           )}
-
-          {clipboard && (
-            <Button
-              size="sm"
-              onClick={handlePasteClipboard}
-              className="h-7 px-3 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold gap-1.5 animate-pulse"
-            >
-              <Clipboard className="w-3.5 h-3.5" />
-              <span>Paste {clipboard.sources.length} Items</span>
-            </Button>
-          )}
-        </div>
-
-        {/* Right Tools */}
-        <div className="flex items-center gap-1.5 text-xs">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={handleFixPermissions}
-            className="h-7 px-2.5 rounded-lg border-zinc-800 bg-zinc-900 text-emerald-400 hover:bg-zinc-800 gap-1 text-xs"
-          >
-            <Shield className="w-3.5 h-3.5" />
-            <span>Fix Permissions</span>
-          </Button>
-
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setIsGrepOpen(true)}
-            className="h-7 px-2.5 rounded-lg border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 gap-1 text-xs"
-          >
-            <Search className="w-3.5 h-3.5 text-amber-400" />
-            <span>Grep</span>
-          </Button>
-
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setIsRemoteDownloadOpen(true)}
-            className="h-7 px-2.5 rounded-lg border-zinc-800 bg-zinc-900 text-cyan-400 hover:bg-zinc-800 gap-1 text-xs"
-          >
-            <Globe className="w-3.5 h-3.5" />
-            <span>Wget</span>
-          </Button>
-
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => fetchFiles(currentPath)}
-            className="h-7 w-7 p-0 rounded-lg text-zinc-400 hover:text-white"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </Button>
-        </div>
+        </main>
       </div>
 
-      {/* 3. Full-Height 2-Column Split Body (Tree Left + Table Right) */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      {/* Status bar */}
+      <footer className="flex h-8 shrink-0 items-center justify-between gap-3 border-t px-3 text-[11px] text-muted-foreground">
+        <span>{visible.length} {visible.length === 1 ? 'item' : 'items'} · {humanSize(totalSize)}{selectedItems.length ? ` · ${selectedItems.length} selected` : ''}</span>
+        <span className="hidden sm:block">Double-click to open · Right-click for actions · Drop files to upload</span>
+      </footer>
 
-        {/* Left Full Height Root Tree Sidebar */}
-        <aside className="w-64 bg-[#0f0f12] border-r border-zinc-800/80 flex flex-col shrink-0 h-full overflow-hidden">
+      <ContextMenu menu={menu} onClose={() => setMenu(null)}>
+        {menu?.item ? itemActions(menu.item) : backgroundActions}
+      </ContextMenu>
 
-          <div className="px-3 py-2 text-[11px] font-bold text-zinc-400 uppercase tracking-wider flex items-center justify-between border-b border-zinc-800/80 shrink-0">
-            <span className="flex items-center gap-1.5">
-              <FolderTree className="w-3.5 h-3.5 text-blue-400" />
-              <span>Root Hierarchy</span>
-            </span>
-            <button onClick={() => handleOpenFolder(jailed ? homePath : '/')} className="hover:text-blue-400 text-xs font-mono font-bold">
-              {jailed ? '~' : '/'}
-            </button>
-          </div>
+      <UploadPanel uploads={uploads} />
 
-          {/* Tree Scroll Area */}
-          <div className="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-0.5">
-            <RootTreeNode
-              path={jailed ? homePath : '/'}
-              label={jailed ? jailUser || '~' : '/'}
-              currentPath={currentPath}
-              onSelectPath={handleOpenFolder}
-              apiBase={apiBase}
-            />
-            {rootSubdirs.map(subPath => (
-              <RootTreeNode
-                key={subPath}
-                path={subPath}
-                currentPath={currentPath}
-                onSelectPath={handleOpenFolder}
-                apiBase={apiBase}
-              />
+      <FileEditor
+        tabs={tabs}
+        active={Math.min(activeTab, Math.max(0, tabs.length - 1))}
+        onActive={setActiveTab}
+        onChange={(i, v) => setTabs((all) => all.map((t, j) => (j === i ? { ...t, content: v } : t)))}
+        onClose={(i) => { setTabs((all) => all.filter((_, j) => j !== i)); setActiveTab((a) => Math.max(0, a >= i ? a - 1 : a)); }}
+        onCloseAll={() => setTabs([])}
+        onSave={saveTab}
+      />
+
+      <NameDialog state={nameDialog} onClose={() => setNameDialog(null)} onSubmit={(v) => nameDialog.submit(v)} />
+      <ChmodDialog item={chmodItem} jailed={jailed} onClose={() => setChmodItem(null)} onSubmit={async (b) => { const r = await call('/chmod', b); toast(r.message || 'Permissions updated'); refresh(); }} />
+
+      <ConfirmDialog
+        open={!!confirmDelete}
+        onOpenChange={(o) => !o && setConfirmDelete(null)}
+        title={confirmDelete?.length === 1 ? `Delete ${confirmDelete[0].name}?` : `Delete ${confirmDelete?.length} items?`}
+        description={confirmDelete?.some((i) => i.is_dir) ? 'Folders are deleted with everything inside. This cannot be undone.' : 'This cannot be undone.'}
+        actionLabel="Delete"
+        onConfirm={() => { const list = confirmDelete; setConfirmDelete(null); deleteItems(list); }}
+      />
+
+      <ArchiveDialog state={archiveDialog} onClose={() => setArchiveDialog(null)} onSubmit={async ({ name, format }) => {
+        const ext = format === 'zip' ? '.zip' : '.tar.gz';
+        setBusy('Compressing…');
+        try { const r = await call('/archive', { dest_archive: joinPath(path, name + ext), format, items: archiveDialog.paths }); toast(r.message || 'Archive created'); } finally { setBusy(''); refresh(); }
+      }} />
+
+      <MoveDialog state={moveDialog} onClose={() => setMoveDialog(null)} jailed={jailed} homePath={homePath} onSubmit={async ({ dest, mode }) => {
+        const r = await call(mode === 'move' ? '/move' : '/copy', { dest_dir: dest, sources: moveDialog.paths });
+        toast(r.message || 'Done');
+        setSelected(new Set());
+        refresh();
+      }} />
+
+      <RemoteDialog open={remoteDialog} onClose={() => setRemoteDialog(false)} onSubmit={async ({ url, filename }) => {
+        setBusy('Downloading from URL…');
+        try { const r = await call('/remote-download', { url, dest_dir: path, filename }); toast(r.message || 'Downloaded'); } finally { setBusy(''); refresh(); }
+      }} />
+
+      {jailed && <GitDialog open={gitDialog} onClose={() => setGitDialog(false)} path={path} onSubmit={async ({ repo, dest }) => {
+        setBusy('Cloning…');
+        try { const r = await call('/git-clone', { repo_url: repo, dest_path: joinPath(path, dest) }); toast(r.message || 'Cloned'); } finally { setBusy(''); refresh(); }
+      }} />}
+
+      <GrepDialog open={grepDialog} onClose={() => setGrepDialog(false)} path={path} apiBase={apiBase} onOpen={(p) => { setGrepDialog(false); open(parentOf(p)); }} />
+
+      <Dialog open={!!checksum} onOpenChange={(o) => !o && setChecksum(null)}>
+        <DialogContent className="sm:max-w-xl">
+          <DialogHeader><DialogTitle>Checksums</DialogTitle><DialogDescription className="truncate font-mono">{checksum?.item.path}</DialogDescription></DialogHeader>
+          <div className="space-y-2">
+            {Object.entries(checksum?.sums || {}).map(([k, v]) => (
+              <div key={k} className="rounded-md border p-2">
+                <p className="text-[11px] uppercase text-muted-foreground">{k}</p>
+                <p className="break-all font-mono text-xs">{v}</p>
+              </div>
             ))}
           </div>
-
-          {/* Bottom Real Disk Meter */}
-          <div className="border-t border-zinc-800/80 p-3 shrink-0 bg-[#0d0d10] space-y-1.5 text-[11px] font-mono">
-            <div className="flex items-center justify-between text-zinc-400">
-              <span className="flex items-center gap-1"><HardDrive className="w-3 h-3 text-cyan-400" /> DISK USAGE</span>
-              <span className="text-zinc-200 font-bold">60%</span>
-            </div>
-            <div className="w-full bg-zinc-800 rounded-full h-1.5 overflow-hidden">
-              <div className="bg-gradient-to-r from-blue-500 to-cyan-400 h-full rounded-full w-3/5" />
-            </div>
-            <div className="flex items-center justify-between text-[10px] text-zinc-500 pt-0.5">
-              <span>Free: 45.2 GB</span>
-              <span>Total: 100 GB</span>
-            </div>
-          </div>
-        </aside>
-
-        {/* Right Main Table Canvas */}
-        <div className="flex-1 flex flex-col min-w-0 h-full bg-[#0c0c0e] overflow-hidden">
-
-          {/* Table Container that stretches full height */}
-          <div className="flex-1 overflow-y-auto custom-scrollbar">
-            <table className="w-full text-left text-xs text-zinc-300">
-              <thead className="bg-[#141418] sticky top-0 uppercase text-[10px] text-zinc-400 border-b border-zinc-800 font-semibold tracking-wider z-10 select-none">
-                <tr>
-                  <th className="py-2.5 px-3 w-10">
-                    <Checkbox
-                      checked={selectedItems.length === files.length && files.length > 0}
-                      onCheckedChange={() => selectedItems.length === files.length ? selectNone() : selectAll()}
-                    />
-                  </th>
-                  <th className="py-2.5 px-3 cursor-pointer hover:text-white" onClick={() => handleSort('name')}>
-                    <div className="flex items-center gap-1">
-                      <span>NAME</span>
-                      <ArrowUpDown className="w-3 h-3 text-zinc-600" />
-                    </div>
-                  </th>
-                  <th className="py-2.5 px-3 cursor-pointer hover:text-white" onClick={() => handleSort('size')}>
-                    <div className="flex items-center gap-1">
-                      <span>SIZE</span>
-                      <ArrowUpDown className="w-3 h-3 text-zinc-600" />
-                    </div>
-                  </th>
-                  <th className="py-2.5 px-3 cursor-pointer hover:text-white" onClick={() => handleSort('mod_time')}>
-                    <div className="flex items-center gap-1">
-                      <span>DATE</span>
-                      <ArrowUpDown className="w-3 h-3 text-zinc-600" />
-                    </div>
-                  </th>
-                  <th className="py-2.5 px-3">OWNER</th>
-                  <th className="py-2.5 px-3">GROUP</th>
-                  <th className="py-2.5 px-3">PERMISSIONS</th>
-                  <th className="py-2.5 px-3">TYPE</th>
-                  <th className="py-2.5 px-3 text-right">ACTIONS</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-800/50 font-sans">
-                {processedFiles.length === 0 ? (
-                  <tr>
-                    <td colSpan="9" className="text-center py-24 text-zinc-500">
-                      <FolderTree className="w-10 h-10 text-zinc-600 mx-auto mb-2 opacity-60" />
-                      <p className="font-semibold text-zinc-400 text-sm">Empty directory</p>
-                      <p className="text-zinc-500 text-xs mt-1">Upload or create a file to get started.</p>
-                    </td>
-                  </tr>
-                ) : (
-                  processedFiles.map(item => (
-                    <tr
-                      key={item.name}
-                      className={`hover:bg-zinc-900/60 transition cursor-pointer ${selectedItems.includes(item.path) ? 'bg-blue-950/20 ring-1 ring-blue-500/40' : ''
-                        }`}
-                      onClick={() => toggleSelectItem(item.path)}
-                      onDoubleClick={() => handleItemDoubleClick(item)}
-                      onContextMenu={(e) => handleContextMenu(e, item)}
-                    >
-                      <td className="py-2 px-3" onClick={(e) => e.stopPropagation()}>
-                        <Checkbox
-                          checked={selectedItems.includes(item.path)}
-                          onCheckedChange={() => toggleSelectItem(item.path)}
-                        />
-                      </td>
-
-                      <td className="py-2 px-3 font-semibold text-white flex items-center gap-2">
-                        {item.is_dir ? (
-                          <Folder className="w-4 h-4 text-amber-400 shrink-0" />
-                        ) : item.is_image ? (
-                          <FileImage className="w-4 h-4 text-rose-400 shrink-0" />
-                        ) : item.is_archive ? (
-                          <FolderArchive className="w-4 h-4 text-indigo-400 shrink-0" />
-                        ) : (
-                          <FileCode className="w-4 h-4 text-cyan-400 shrink-0" />
-                        )}
-                        <span className="font-mono text-xs hover:text-blue-400 transition truncate max-w-xs">{item.name}</span>
-                      </td>
-
-                      <td className="py-2 px-3 font-mono text-zinc-400">{item.human_size}</td>
-
-                      <td className="py-2 px-3 font-mono text-zinc-400 text-[11px]">{item.date_formatted}</td>
-
-                      <td className="py-2 px-3 font-mono text-zinc-400 text-[11px]">{item.owner}</td>
-                      <td className="py-2 px-3 font-mono text-zinc-400 text-[11px]">{item.group}</td>
-
-                      <td className="py-2 px-3 font-mono">
-                        <span
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setChmodTarget(item);
-                            setChmodMode(item.octal_perm || '0755');
-                            setChmodOwner(item.owner || 'www-data');
-                            setChmodGroup(item.group || 'www-data');
-                            setIsChmodOpen(true);
-                          }}
-                          className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 hover:border-zinc-600 text-[11px]"
-                        >
-                          {item.octal_perm}
-                        </span>
-                      </td>
-
-                      <td className="py-2 px-3 font-mono text-zinc-500 text-[11px] truncate max-w-32">{item.mime_type}</td>
-
-                      <td className="py-2 px-3 text-right" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex items-center justify-end gap-1">
-
-                          {!item.is_dir && (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => handleOpenFile(item)}
-                              title="Edit in VS Code"
-                              className="h-6 w-6 p-0 rounded-lg text-zinc-400 hover:text-white"
-                            >
-                              <Edit3 className="w-3 h-3" />
-                            </Button>
-                          )}
-
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => {
-                              setChmodTarget(item);
-                              setChmodMode(item.octal_perm || '0755');
-                              setChmodOwner(item.owner || 'www-data');
-                              setChmodGroup(item.group || 'www-data');
-                              setIsChmodOpen(true);
-                            }}
-                            title="Permissions"
-                            className="h-6 w-6 p-0 rounded-lg text-zinc-400 hover:text-emerald-400"
-                          >
-                            <Shield className="w-3 h-3" />
-                          </Button>
-
-                          <a
-                            href={`${apiBase}/download?path=${encodeURIComponent(item.path)}`}
-                            download
-                            title="Download"
-                            className="h-6 w-6 rounded-lg flex items-center justify-center text-zinc-400 hover:text-cyan-400 hover:bg-zinc-800 transition"
-                          >
-                            <Download className="w-3 h-3" />
-                          </a>
-
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => handleDeleteItem(item)}
-                            title="Delete"
-                            className="h-6 w-6 p-0 rounded-lg text-zinc-400 hover:text-rose-400 hover:bg-rose-950/40"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* 4. Bottom Status Bar Glued to the Bottom */}
-          <footer className="bg-[#141418] border-t border-zinc-800/80 px-4 py-2 flex items-center justify-between text-xs text-zinc-400 font-mono shrink-0">
-            <div className="flex items-center gap-4">
-              <span>📁 {folderCount} Folder(s) / 📄 {fileCount} File(s)</span>
-              <span>• Total: {files.length} items</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-zinc-500">Path:</span>
-              <span className="text-zinc-200 font-bold">{currentPath}</span>
-            </div>
-          </footer>
-
-        </div>
-
-      </div>
-
-      {/* Floating Context Menu */}
-      {contextMenu && (
-        <div
-          className="fixed z-50 bg-[#121215] border border-zinc-800 rounded-2xl shadow-2xl p-1.5 w-56 text-xs text-zinc-200 font-sans space-y-0.5 animate-in fade-in zoom-in-95 duration-100"
-          style={{ top: Math.min(contextMenu.y, window.innerHeight - 340), left: Math.min(contextMenu.x, window.innerWidth - 240) }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="px-2.5 py-1 text-[10px] font-bold text-zinc-500 uppercase tracking-wider truncate border-b border-zinc-800/80 pb-1 mb-1">
-            {contextMenu.item.name}
-          </div>
-
-          {!contextMenu.item.is_dir && (
-            <button
-              onClick={() => { handleOpenFile(contextMenu.item); setContextMenu(null); }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl hover:bg-zinc-800 hover:text-white transition"
-            >
-              <FileCode className="w-3.5 h-3.5 text-blue-400" />
-              <span>Edit in VS Code</span>
-            </button>
-          )}
-
-          {contextMenu.item.is_dir && (
-            <button
-              onClick={() => { handleOpenFolder(contextMenu.item.path); setContextMenu(null); }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl hover:bg-zinc-800 hover:text-white transition"
-            >
-              <FolderOpen className="w-3.5 h-3.5 text-blue-400" />
-              <span>Open Folder</span>
-            </button>
-          )}
-
-          <button
-            onClick={() => {
-              handleClipboardAction([contextMenu.item.path], 'copy');
-              setContextMenu(null);
-            }}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl hover:bg-zinc-800 hover:text-white transition"
-          >
-            <Copy className="w-3.5 h-3.5 text-zinc-400" />
-            <span>Copy</span>
-          </button>
-
-          <button
-            onClick={() => {
-              handleClipboardAction([contextMenu.item.path], 'cut');
-              setContextMenu(null);
-            }}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl hover:bg-zinc-800 hover:text-white transition"
-          >
-            <Scissors className="w-3.5 h-3.5 text-zinc-400" />
-            <span>Cut / Move</span>
-          </button>
-
-          <button
-            onClick={() => {
-              handleOpenPathPicker([contextMenu.item.path], 'copy');
-              setContextMenu(null);
-            }}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl hover:bg-zinc-800 hover:text-white transition"
-          >
-            <FolderInput className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Move / Copy to...</span>
-          </button>
-
-          {contextMenu.item.is_archive && (
-            <button
-              onClick={() => { handleExtract(contextMenu.item); setContextMenu(null); }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl hover:bg-zinc-800 text-amber-400 transition"
-            >
-              <Archive className="w-3.5 h-3.5" />
-              <span>Extract Archive</span>
-            </button>
-          )}
-
-          <button
-            onClick={() => {
-              setRenameTarget(contextMenu.item);
-              setRenameNewName(contextMenu.item.name);
-              setIsRenameOpen(true);
-              setContextMenu(null);
-            }}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl hover:bg-zinc-800 hover:text-white transition"
-          >
-            <Edit3 className="w-3.5 h-3.5 text-zinc-400" />
-            <span>Rename</span>
-          </button>
-
-          <button
-            onClick={() => {
-              setChmodTarget(contextMenu.item);
-              setChmodMode(contextMenu.item.octal_perm || '0755');
-              setChmodOwner(contextMenu.item.owner || 'www-data');
-              setChmodGroup(contextMenu.item.group || 'www-data');
-              setIsChmodOpen(true);
-              setContextMenu(null);
-            }}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl hover:bg-zinc-800 hover:text-white transition"
-          >
-            <Shield className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Permissions</span>
-          </button>
-
-          {!contextMenu.item.is_dir && (
-            <button
-              onClick={() => { handleShowChecksum(contextMenu.item); setContextMenu(null); }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl hover:bg-zinc-800 hover:text-white transition"
-            >
-              <Hash className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Checksum</span>
-            </button>
-          )}
-
-          <a
-            href={`${apiBase}/download?path=${encodeURIComponent(contextMenu.item.path)}`}
-            download
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl hover:bg-zinc-800 hover:text-white transition"
-          >
-            <Download className="w-3.5 h-3.5 text-zinc-400" />
-            <span>Download</span>
-          </a>
-
-          <div className="border-t border-zinc-800/80 my-1" />
-
-          <button
-            onClick={() => { handleDeleteItem(contextMenu.item); setContextMenu(null); }}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl hover:bg-rose-950/40 text-rose-400 transition"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Delete</span>
-          </button>
-        </div>
-      )}
-
-      {/* Mini Path Explorer Modal */}
-      <Dialog open={isPathPickerOpen} onOpenChange={setIsPathPickerOpen}>
-        <DialogContent className="bg-[#121215] border-zinc-800 rounded-3xl p-6 text-white max-w-lg">
-          <DialogHeader>
-            <DialogTitle className="text-base font-bold text-white flex items-center gap-2">
-              <FolderInput className="w-4 h-4 text-cyan-400" />
-              <span>Select Destination Folder</span>
-            </DialogTitle>
-          </DialogHeader>
-
-          <div className="mt-3 space-y-3">
-            <div className="p-2.5 bg-zinc-950 rounded-2xl border border-zinc-800 text-xs font-mono text-cyan-400">
-              Target: {pickerTargetDir}
-            </div>
-
-            <div className="max-h-60 overflow-y-auto custom-scrollbar border border-zinc-800 rounded-2xl p-2 space-y-1">
-              <RootTreeNode
-                path={jailed ? homePath : '/'}
-                label={jailed ? jailUser || '~' : '/'}
-                currentPath={pickerTargetDir}
-                onSelectPath={setPickerTargetDir}
-                apiBase={apiBase}
-              />
-              {rootSubdirs.map(subPath => (
-                <RootTreeNode
-                  key={subPath}
-                  path={subPath}
-                  currentPath={pickerTargetDir}
-                  onSelectPath={setPickerTargetDir}
-                  apiBase={apiBase}
-                />
-              ))}
-            </div>
-          </div>
-
-          <div className="flex items-center justify-end gap-2 pt-4 border-t border-zinc-800 mt-4">
-            <Button type="button" variant="outline" onClick={() => setIsPathPickerOpen(false)} className="rounded-xl border-zinc-800 text-xs">
-              Cancel
-            </Button>
-            <Button
-              onClick={handleExecutePickerAction}
-              className="rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs"
-            >
-              {pickerMode === 'copy' ? 'Copy Here' : 'Move Here'}
-            </Button>
-          </div>
         </DialogContent>
       </Dialog>
 
-      {/* Monaco Multi-Tab Editor Modal */}
-      {isEditorModalOpen && openTabs.length > 0 && (
-        <div className="fixed inset-0 bg-black/85 backdrop-blur-md z-50 flex items-center justify-center p-4">
-          <div className="bg-[#121215] rounded-3xl max-w-6xl w-full p-5 border border-zinc-800 shadow-2xl relative flex flex-col h-[90vh]">
-
-            <div className="flex items-center justify-between pb-2 border-b border-zinc-800/80">
-              <div className="flex items-center gap-1.5 overflow-x-auto custom-scrollbar flex-1 mr-4">
-                {openTabs.map((tab, idx) => (
-                  <div
-                    key={tab.path}
-                    onClick={() => setActiveTabIdx(idx)}
-                    className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-mono cursor-pointer transition ${activeTabIdx === idx
-                      ? 'bg-zinc-800 text-white font-bold border border-zinc-700'
-                      : 'bg-zinc-900/70 text-zinc-400 hover:text-zinc-200'
-                      }`}
-                  >
-                    <FileCode className="w-3.5 h-3.5 text-blue-400" />
-                    <span>{tab.name}</span>
-                    {tab.isDirty && <span className="w-2 h-2 rounded-full bg-amber-400" />}
-                    <button onClick={(e) => handleCloseTab(idx, e)} className="hover:text-rose-400 ml-1">✕</button>
-                  </div>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  onClick={handleSaveActiveTab}
-                  className="rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold gap-1.5 shadow-md"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>Save File (Ctrl+S)</span>
-                </Button>
-
-                <Button size="sm" variant="ghost" onClick={() => setIsEditorModalOpen(false)} className="rounded-xl text-zinc-400 hover:text-white">
-                  Close
-                </Button>
-              </div>
-            </div>
-
-            <div className="flex-1 mt-3 rounded-2xl overflow-hidden border border-zinc-800">
-              {activeTab && (
-                <Editor
-                  height="100%"
-                  theme="vs-dark"
-                  language={mapMonacoLanguage(activeTab.extension)}
-                  value={activeTab.content}
-                  onChange={(val) => {
-                    setOpenTabs(prev => prev.map((t, i) => i === activeTabIdx ? { ...t, content: val || '', isDirty: (val !== t.originalContent) } : t));
-                  }}
-                  options={{
-                    minimap: { enabled: true },
-                    fontSize: 13,
-                    fontFamily: 'JetBrains Mono, monospace',
-                    wordWrap: 'on',
-                    automaticLayout: true,
-                    scrollBeyondLastLine: false,
-                    tabSize: 4,
-                  }}
-                />
-              )}
-            </div>
-
-            <div className="flex items-center justify-between pt-3 text-[11px] text-zinc-500 font-mono">
-              <span>Path: {activeTab?.path}</span>
-              <span>Language: {mapMonacoLanguage(activeTab?.extension).toUpperCase()} • Auto-Backup .bak enabled</span>
-            </div>
-
+      <Dialog open={!!preview} onOpenChange={(o) => { if (!o) { URL.revokeObjectURL(preview?.url); setPreview(null); } }}>
+        <DialogContent className="max-w-4xl">
+          <DialogHeader><DialogTitle className="truncate">{preview?.item.name}</DialogTitle><DialogDescription>{humanSize(preview?.item.size)}</DialogDescription></DialogHeader>
+          <div className="flex max-h-[70vh] items-center justify-center overflow-auto rounded-md bg-[repeating-conic-gradient(hsl(var(--muted))_0%_25%,transparent_0%_50%)] bg-[length:16px_16px]">
+            {preview && <img src={preview.url} alt={preview.item.name} className="max-h-[70vh] max-w-full object-contain" />}
           </div>
-        </div>
-      )}
-
-      {/* Rename Modal */}
-      <Dialog open={isRenameOpen} onOpenChange={setIsRenameOpen}>
-        <DialogContent className="bg-[#121215] border-zinc-800 rounded-3xl p-6 text-white max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-base font-bold text-white">Rename Item</DialogTitle>
-          </DialogHeader>
-
-          <form onSubmit={handleRenameSubmit} className="space-y-4 text-xs mt-3">
-            <div>
-              <label className="block text-zinc-300 font-semibold mb-1">New Name</label>
-              <Input
-                type="text"
-                required
-                value={renameNewName}
-                onChange={(e) => setRenameNewName(e.target.value)}
-                className="bg-zinc-900 border-zinc-800 rounded-xl px-3 py-2 text-white font-mono text-xs"
-              />
-            </div>
-
-            <div className="flex justify-end gap-2 pt-3 border-t border-zinc-800">
-              <Button type="button" variant="outline" onClick={() => setIsRenameOpen(false)} className="rounded-xl border-zinc-800 text-xs">
-                Cancel
-              </Button>
-              <Button type="submit" className="rounded-xl bg-white hover:bg-zinc-200 text-black font-bold text-xs">
-                Rename
-              </Button>
-            </div>
-          </form>
+          <DialogFooter><Button variant="outline" onClick={() => download(preview.item)}><Download />Download</Button></DialogFooter>
         </DialogContent>
       </Dialog>
-
-      {/* Image Lightbox Modal */}
-      {imagePreview && (
-        <Dialog open={!!imagePreview} onOpenChange={() => setImagePreview(null)}>
-          <DialogContent className="bg-[#121215] border-zinc-800 rounded-3xl p-6 text-white max-w-2xl">
-            <DialogHeader>
-              <DialogTitle className="text-base font-bold text-white flex items-center gap-2">
-                <FileImage className="w-4 h-4 text-rose-400" />
-                <span>{imagePreview.name}</span>
-              </DialogTitle>
-            </DialogHeader>
-            <div className="mt-3 flex items-center justify-center bg-black/60 rounded-2xl p-4 border border-zinc-800 min-h-64">
-              <img
-                src={`${apiBase}/download?path=${encodeURIComponent(imagePreview.path)}`}
-                alt={imagePreview.name}
-                className="max-h-96 max-w-full object-contain rounded-xl shadow-lg"
-              />
-            </div>
-          </DialogContent>
-        </Dialog>
-      )}
-
-      {/* Grep Code Search Modal */}
-      <Dialog open={isGrepOpen} onOpenChange={setIsGrepOpen}>
-        <DialogContent className="bg-[#121215] border-zinc-800 rounded-3xl p-6 text-white max-w-3xl">
-          <DialogHeader>
-            <DialogTitle className="text-lg font-bold text-white flex items-center gap-2">
-              <Search className="w-5 h-5 text-amber-400" />
-              <span>Grep Code Search (Folder Wide)</span>
-            </DialogTitle>
-          </DialogHeader>
-
-          <form onSubmit={handleGrepSearch} className="flex gap-2 mt-3">
-            <Input
-              type="text"
-              required
-              placeholder="Search code strings..."
-              value={grepQuery}
-              onChange={(e) => setGrepQuery(e.target.value)}
-              className="bg-zinc-900 border-zinc-800 rounded-xl font-mono text-white text-xs"
-            />
-            <Button type="submit" disabled={isGrepSearching} className="rounded-xl bg-white hover:bg-zinc-200 text-black font-bold text-xs">
-              {isGrepSearching ? 'Searching...' : 'Search'}
-            </Button>
-          </form>
-
-          <div className="mt-4 max-h-72 overflow-y-auto custom-scrollbar space-y-2">
-            {grepResults.length === 0 ? (
-              <p className="text-xs text-zinc-500 text-center py-6">No occurrences found.</p>
-            ) : (
-              grepResults.map((r, i) => (
-                <div
-                  key={i}
-                  onClick={() => handleOpenFile({ path: r.file_path, name: r.file_name, extension: r.file_name.split('.').pop() })}
-                  className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 hover:border-zinc-700 cursor-pointer text-xs font-mono transition"
-                >
-                  <div className="flex justify-between text-indigo-400 font-bold">
-                    <span>{r.file_name}</span>
-                    <span className="text-zinc-500">Line {r.line_number}</span>
-                  </div>
-                  <pre className="mt-1 text-zinc-300 text-[11px] whitespace-pre-wrap">{r.snippet}</pre>
-                </div>
-              ))
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      {/* Checksum / Hash Modal */}
-      {isChecksumOpen && checksumData && (
-        <Dialog open={isChecksumOpen} onOpenChange={setIsChecksumOpen}>
-          <DialogContent className="bg-[#121215] border-zinc-800 rounded-3xl p-6 text-white max-w-lg">
-            <DialogHeader>
-              <DialogTitle className="text-lg font-bold text-white flex items-center gap-2">
-                <Hash className="w-5 h-5 text-cyan-400" />
-                <span>File Integrity Hashes ({checksumFile?.name})</span>
-              </DialogTitle>
-            </DialogHeader>
-
-            <div className="space-y-3 mt-3 text-xs font-mono">
-              <div className="bg-zinc-950 p-3 rounded-xl border border-zinc-800">
-                <span className="text-zinc-500 block text-[10px] uppercase font-bold">MD5 Checksum:</span>
-                <span className="text-cyan-400 select-all break-all">{checksumData.md5}</span>
-              </div>
-
-              <div className="bg-zinc-950 p-3 rounded-xl border border-zinc-800">
-                <span className="text-zinc-500 block text-[10px] uppercase font-bold">SHA-256 Checksum:</span>
-                <span className="text-emerald-400 select-all break-all">{checksumData.sha256}</span>
-              </div>
-            </div>
-          </DialogContent>
-        </Dialog>
-      )}
-
-      {/* Chmod / Permissions Modal */}
-      <Dialog open={isChmodOpen} onOpenChange={setIsChmodOpen}>
-        <DialogContent className="bg-[#121215] border-zinc-800 rounded-3xl p-6 text-white max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-lg font-bold text-white flex items-center gap-2">
-              <Shield className="w-5 h-5 text-emerald-400" />
-              <span>Permissions & Ownership</span>
-            </DialogTitle>
-            <DialogDescription className="text-xs text-zinc-400">
-              {chmodTarget?.path}
-            </DialogDescription>
-          </DialogHeader>
-
-          <form onSubmit={handleSaveChmod} className="space-y-4 text-xs mt-3">
-            <div>
-              <label className="block text-zinc-300 font-semibold mb-1">Octal Mode (e.g. 0755, 0644)</label>
-              <Input
-                value={chmodMode}
-                onChange={(e) => setChmodMode(e.target.value)}
-                className="bg-zinc-900 border-zinc-800 rounded-xl font-mono text-white"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-zinc-300 font-semibold mb-1">User Owner</label>
-                <Input
-                  value={jailed ? jailUser : chmodOwner}
-                  onChange={(e) => setChmodOwner(e.target.value)}
-                  disabled={jailed}
-                  className="bg-zinc-900 border-zinc-800 rounded-xl font-mono text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-zinc-300 font-semibold mb-1">Group Owner</label>
-                <Input
-                  value={jailed ? jailUser : chmodGroup}
-                  onChange={(e) => setChmodGroup(e.target.value)}
-                  disabled={jailed}
-                  className="bg-zinc-900 border-zinc-800 rounded-xl font-mono text-white"
-                />
-              </div>
-            </div>
-
-            {chmodTarget?.is_dir && (
-              <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
-                <Checkbox
-                  checked={chmodRecursive}
-                  onCheckedChange={setChmodRecursive}
-                />
-                <span>Apply recursively to all children</span>
-              </label>
-            )}
-
-            <div className="flex justify-end gap-2 pt-3 border-t border-zinc-800">
-              <Button type="button" variant="outline" onClick={() => setIsChmodOpen(false)} className="rounded-xl border-zinc-800 text-xs">
-                Cancel
-              </Button>
-              <Button type="submit" className="rounded-xl bg-white hover:bg-zinc-200 text-black font-bold text-xs">
-                Apply Permissions
-              </Button>
-            </div>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Remote Downloader (Wget) Modal */}
-      <Dialog open={isRemoteDownloadOpen} onOpenChange={setIsRemoteDownloadOpen}>
-        <DialogContent className="bg-[#121215] border-zinc-800 rounded-3xl p-6 text-white max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-lg font-bold text-white flex items-center gap-2">
-              <Globe className="w-5 h-5 text-cyan-400" />
-              <span>Remote URL Downloader (Wget)</span>
-            </DialogTitle>
-          </DialogHeader>
-
-          <form onSubmit={handleRemoteDownload} className="space-y-4 text-xs mt-3">
-            <div>
-              <label className="block text-zinc-300 font-semibold mb-1">Remote File URL</label>
-              <Input
-                type="url"
-                required
-                placeholder="https://wordpress.org/latest.zip"
-                value={remoteUrl}
-                onChange={(e) => setRemoteUrl(e.target.value)}
-                className="bg-zinc-900 border-zinc-800 rounded-xl font-mono text-white text-xs"
-              />
-            </div>
-
-            <div>
-              <label className="block text-zinc-300 font-semibold mb-1">Custom Filename (Optional)</label>
-              <Input
-                type="text"
-                placeholder="wordpress.zip"
-                value={remoteFilename}
-                onChange={(e) => setRemoteFilename(e.target.value)}
-                className="bg-zinc-900 border-zinc-800 rounded-xl font-mono text-white text-xs"
-              />
-            </div>
-
-            <div className="flex justify-end gap-2 pt-3 border-t border-zinc-800">
-              <Button type="button" variant="outline" onClick={() => setIsRemoteDownloadOpen(false)} className="rounded-xl border-zinc-800 text-xs">
-                Cancel
-              </Button>
-              <Button type="submit" className="rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs">
-                Download Now
-              </Button>
-            </div>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Create File/Folder Modal */}
-      <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
-        <DialogContent className="bg-[#121215] border-zinc-800 rounded-3xl p-6 text-white max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-lg font-bold text-white">Create {newItemIsDir ? 'Directory' : 'File'}</DialogTitle>
-          </DialogHeader>
-
-          <form onSubmit={handleCreateItem} className="space-y-4 text-xs mt-3">
-            <div>
-              <label className="block text-zinc-300 font-semibold mb-1">Name</label>
-              <Input
-                type="text"
-                required
-                placeholder={newItemIsDir ? 'my_folder' : 'index.php'}
-                value={newItemName}
-                onChange={(e) => setNewItemName(e.target.value)}
-                className="bg-zinc-900 border-zinc-800 rounded-xl px-3 py-2 text-white font-mono"
-              />
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-4 border-t border-zinc-800">
-              <Button type="button" variant="outline" onClick={() => setIsCreateOpen(false)} className="rounded-xl border-zinc-800 text-xs">
-                Cancel
-              </Button>
-              <Button type="submit" className="rounded-xl bg-white hover:bg-zinc-200 text-black font-bold text-xs">
-                Create
-              </Button>
-            </div>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Zip Archive Modal */}
-      <Dialog open={isArchiveModalOpen} onOpenChange={setIsArchiveModalOpen}>
-        <DialogContent className="bg-[#121215] border-zinc-800 rounded-3xl p-6 text-white max-w-md">
-          <DialogHeader>
-            <DialogTitle className="text-lg font-bold text-white flex items-center gap-2">
-              <Archive className="w-5 h-5 text-indigo-400" />
-              <span>Compress {selectedItems.length} Selected Items</span>
-            </DialogTitle>
-          </DialogHeader>
-
-          <form onSubmit={handleArchive} className="space-y-4 text-xs mt-3">
-            <div>
-              <label className="block text-zinc-300 font-semibold mb-1">Archive Name</label>
-              <Input
-                type="text"
-                required
-                value={archiveName}
-                onChange={(e) => setArchiveName(e.target.value)}
-                className="bg-zinc-900 border-zinc-800 rounded-xl font-mono text-white text-xs"
-              />
-            </div>
-
-            <div className="flex justify-end gap-2 pt-3 border-t border-zinc-800">
-              <Button type="button" variant="outline" onClick={() => setIsArchiveModalOpen(false)} className="rounded-xl border-zinc-800 text-xs">
-                Cancel
-              </Button>
-              <Button type="submit" className="rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs">
-                Compress Now
-              </Button>
-            </div>
-          </form>
-        </DialogContent>
-      </Dialog>
-
     </div>
+  );
+}
+
+// ── dialogs ──────────────────────────────────────────────────────────────────────────────
+
+function ArchiveDialog({ state, onClose, onSubmit }) {
+  const [name, setName] = useState('');
+  const [format, setFormat] = useState('zip');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (state) { setName(state.name || 'archive'); setFormat('zip'); } }, [state]);
+  return (
+    <Dialog open={!!state} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader><DialogTitle>Compress {state?.paths.length} {state?.paths.length === 1 ? 'item' : 'items'}</DialogTitle><DialogDescription>The archive is created in this folder.</DialogDescription></DialogHeader>
+        <form className="space-y-4" onSubmit={async (e) => { e.preventDefault(); setBusy(true); try { await onSubmit({ name, format }); onClose(); } catch { /* toast */ } setBusy(false); }}>
+          <div className="grid grid-cols-[1fr_8rem] gap-3">
+            <div className="space-y-1.5"><Label htmlFor="ar-name">Name</Label><Input id="ar-name" value={name} onChange={(e) => setName(e.target.value.replace(/[/\\]/g, ''))} className="font-mono" autoFocus /></div>
+            <div className="space-y-1.5">
+              <Label>Format</Label>
+              <Select value={format} onValueChange={setFormat}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem value="zip">.zip</SelectItem><SelectItem value="tar.gz">.tar.gz</SelectItem></SelectContent>
+              </Select>
+            </div>
+          </div>
+          <DialogFooter><Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button type="submit" disabled={!name || busy}>{busy && <Loader2 className="animate-spin" />}Compress</Button></DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function MoveDialog({ state, onClose, onSubmit, jailed, homePath }) {
+  const [dest, setDest] = useState('');
+  const [mode, setMode] = useState('move');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (state) { setDest(state.dest); setMode(state.mode); } }, [state]);
+  const valid = dest.startsWith('/') && (!jailed || dest === homePath || dest.startsWith(`${homePath}/`));
+  return (
+    <Dialog open={!!state} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader><DialogTitle>Move or copy {state?.paths.length} {state?.paths.length === 1 ? 'item' : 'items'}</DialogTitle><DialogDescription>Type the destination folder.</DialogDescription></DialogHeader>
+        <form className="space-y-4" onSubmit={async (e) => { e.preventDefault(); setBusy(true); try { await onSubmit({ dest: dest.replace(/\/+$/, '') || '/', mode }); onClose(); } catch { /* toast */ } setBusy(false); }}>
+          <div className="space-y-1.5"><Label htmlFor="mv-dest">Destination</Label><Input id="mv-dest" value={dest} onChange={(e) => setDest(e.target.value)} className="font-mono" autoFocus /></div>
+          <div className="flex gap-2">
+            {['move', 'copy'].map((m) => (
+              <button key={m} type="button" onClick={() => setMode(m)} className={cn('flex-1 rounded-md border px-3 py-2 text-sm capitalize', mode === m ? 'border-primary bg-primary/10 text-primary' : 'hover:bg-muted')}>{m}</button>
+            ))}
+          </div>
+          <DialogFooter><Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button type="submit" disabled={!valid || busy}>{busy && <Loader2 className="animate-spin" />}{mode === 'move' ? 'Move' : 'Copy'}</Button></DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function RemoteDialog({ open, onClose, onSubmit }) {
+  const [url, setUrl] = useState('');
+  const [filename, setFilename] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (open) { setUrl(''); setFilename(''); } }, [open]);
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader><DialogTitle>Download from a URL</DialogTitle><DialogDescription>The server fetches the file straight into this folder — handy for WordPress zips and large files.</DialogDescription></DialogHeader>
+        <form className="space-y-4" onSubmit={async (e) => { e.preventDefault(); setBusy(true); try { await onSubmit({ url, filename }); onClose(); } catch { /* toast */ } setBusy(false); }}>
+          <div className="space-y-1.5"><Label htmlFor="rd-url">URL</Label><Input id="rd-url" type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://wordpress.org/latest.zip" className="font-mono" autoFocus required /></div>
+          <div className="space-y-1.5"><Label htmlFor="rd-name">Save as <span className="font-normal text-muted-foreground">(optional)</span></Label><Input id="rd-name" value={filename} onChange={(e) => setFilename(e.target.value.replace(/[/\\]/g, ''))} className="font-mono" /></div>
+          <DialogFooter><Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button type="submit" disabled={!url || busy}>{busy && <Loader2 className="animate-spin" />}Download</Button></DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function GitDialog({ open, onClose, onSubmit, path }) {
+  const [repo, setRepo] = useState('');
+  const [dest, setDest] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (open) { setRepo(''); setDest(''); } }, [open]);
+  const guess = repo.split('/').pop()?.replace(/\.git$/, '') || '';
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader><DialogTitle>Clone a Git repository</DialogTitle><DialogDescription>Public https repositories, cloned into a new folder in {path}.</DialogDescription></DialogHeader>
+        <form className="space-y-4" onSubmit={async (e) => { e.preventDefault(); setBusy(true); try { await onSubmit({ repo, dest: dest || guess }); onClose(); } catch { /* toast */ } setBusy(false); }}>
+          <div className="space-y-1.5"><Label htmlFor="git-url">Repository URL</Label><Input id="git-url" type="url" value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="https://github.com/laravel/laravel.git" className="font-mono" autoFocus required /></div>
+          <div className="space-y-1.5"><Label htmlFor="git-dest">Folder</Label><Input id="git-dest" value={dest} onChange={(e) => setDest(e.target.value.replace(/[/\\]/g, ''))} placeholder={guess || 'my-app'} className="font-mono" /></div>
+          <DialogFooter><Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button type="submit" disabled={!repo || busy || !(dest || guess)}>{busy && <Loader2 className="animate-spin" />}Clone</Button></DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function GrepDialog({ open, onClose, path, apiBase, onOpen }) {
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  useEffect(() => { if (open) { setResults(null); setErr(''); } }, [open]);
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-2xl">
+        <DialogHeader><DialogTitle>Search in files</DialogTitle><DialogDescription className="truncate">Text inside files under <span className="font-mono">{path}</span></DialogDescription></DialogHeader>
+        <form className="flex gap-2" onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true); setErr('');
+          try { const r = await api.post(`${apiBase}/grep`, { dir_path: path, query }); setResults(r.data || []); } catch (x) { setErr(x.message); }
+          setBusy(false);
+        }}>
+          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="DB_PASSWORD, function name, text…" className="font-mono" autoFocus />
+          <Button type="submit" disabled={!query || busy}>{busy ? <Loader2 className="animate-spin" /> : <Search />}Search</Button>
+        </form>
+        {err && <p className="text-sm text-destructive">{err}</p>}
+        {results && (
+          <div className="max-h-[50vh] divide-y overflow-y-auto rounded-md border">
+            {!results.length && <p className="p-4 text-center text-sm text-muted-foreground">No matches.</p>}
+            {results.map((r, i) => (
+              <button key={`${r.file_path}:${r.line_number}:${i}`} type="button" onClick={() => onOpen(r.file_path)} className="block w-full px-3 py-2 text-left hover:bg-muted/60">
+                <p className="truncate font-mono text-xs"><span className="font-medium">{r.file_path}</span><span className="text-muted-foreground">:{r.line_number}</span></p>
+                <p className="truncate font-mono text-[11px] text-muted-foreground">{r.snippet}</p>
+              </button>
+            ))}
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }

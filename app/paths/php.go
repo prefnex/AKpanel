@@ -252,3 +252,41 @@ func PanelToolsPHPVersion() string {
 
 // PinnedToolsPHPVersion returns the raw pin ("" when none).
 func PinnedToolsPHPVersion() string { return readVersionFile(PHPToolsConf) }
+
+// ── Account FPM masters ───────────────────────────────────────────────────────────────
+//
+// Each hosting account runs its own PHP-FPM master per PHP version, in the account's
+// cgroup slice (services.ApplyAccountResources). Its config — one [global] section plus the
+// account pool — lives here; the socket path is unchanged (PHPSocketForUser).
+
+// AccountFPMDir holds /etc/akpanel/fpm/<version>/<user>.conf.
+const AccountFPMDir = "/etc/akpanel/fpm"
+
+// AccountFPMConf is the FPM master config of one account on one version ("*" globs).
+func AccountFPMConf(version, username string) string {
+	return filepath.Join(AccountFPMDir, version, username+".conf")
+}
+
+// LegacyAccountPoolFile is where older panels put the account pool, inside the version's
+// shared FPM (migrated away on the next pool write).
+func LegacyAccountPoolFile(version, username string) string {
+	return filepath.Join("/etc/php", version, "fpm", "pool.d", username+".conf")
+}
+
+// VersionFromPoolPath extracts the PHP version from either config path ("" if neither).
+func VersionFromPoolPath(p string) string {
+	clean := filepath.Clean(p)
+	if strings.HasPrefix(clean, AccountFPMDir+"/") {
+		v := filepath.Base(filepath.Dir(clean))
+		if IsPHPVersionString(v) {
+			return v
+		}
+		return ""
+	}
+	// /etc/php/<v>/fpm/pool.d/<user>.conf
+	v := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(clean))))
+	if IsPHPVersionString(v) {
+		return v
+	}
+	return ""
+}

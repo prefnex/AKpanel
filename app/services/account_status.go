@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-
 )
 
 const accountFlagsDir = "/etc/akpanel/account-flags"
@@ -18,13 +17,13 @@ func nginxHoldIncludePath(username string) string {
 	return filepath.Join(nginxHoldsDir, filepath.Base(username)+".inc")
 }
 
+// writeNginxHoldInclude writes the account's hold rules. They are always present and test
+// the flag file on every request, so suspending or lifting an account takes effect at once,
+// without reloading nginx. (held is kept for callers; the content no longer depends on it.)
 func writeNginxHoldInclude(username string, held bool) {
+	_ = held
 	_ = os.MkdirAll(nginxHoldsDir, 0755)
 	path := nginxHoldIncludePath(username)
-	if !held {
-		_ = os.WriteFile(path, []byte("# account live\n"), 0644)
-		return
-	}
 	body := fmt.Sprintf(`# AKpanel account hold — evaluated on every request
 if ($uri ~ ^/\.well-known/acme-challenge/) {
     break;
@@ -39,6 +38,9 @@ location @akpanel_hold {
     rewrite ^ /index.html break;
 }
 `, accountFlagPath(username), accountStatusWeb)
+	if old, err := os.ReadFile(path); err == nil && string(old) == body {
+		return
+	}
 	_ = os.WriteFile(path, []byte(body), 0644)
 }
 
@@ -117,9 +119,11 @@ func SyncAccountHoldWeb(username string) {
 			changed = true
 		}
 	}
-	if changed || held {
-		_ = exec.Command("nginx", "-t").Run()
-		_ = exec.Command("nginx", "-s", "reload").Run()
+	// The hold rules read the flag file per request; only a newly injected include needs a reload.
+	if changed {
+		if exec.Command("nginx", "-t").Run() == nil {
+			_ = exec.Command("nginx", "-s", "reload").Run()
+		}
 		_ = exec.Command("service", "apache2", "reload").Run()
 	}
 }
@@ -186,7 +190,8 @@ func ClearAccountHold(username string) {
 	_ = os.Remove(accountFlagPath(username))
 }
 
-// RefreshAccountHold decides hold vs live from status + disk/package limits.
+// RefreshAccountHold puts the account's sites on hold while it is suspended (by an admin or
+// by a limit, see EnforceAccount) and takes the hold off otherwise.
 func RefreshAccountHold(u UserAccount) {
 	if u.Username == "" || u.Username == "root" || u.Username == "admin" {
 		return
@@ -197,23 +202,22 @@ func RefreshAccountHold(u UserAccount) {
 		if reason == "" {
 			reason = "Administrative suspension"
 		}
-		_ = SetAccountHold(u.Username, "suspended", reason)
+		_ = SetAccountHold(u.Username, nonEmpty(u.SuspendKind, "suspended"), reason)
 		SyncAccountHoldWeb(u.Username)
 		return
 	}
-	used := diskUsedMB(u.HomeDir)
-	if u.DiskQuotaMB > 0 && used >= u.DiskQuotaMB {
-		_ = SetAccountHold(u.Username, "quota", fmt.Sprintf("Disk quota exceeded (%d/%d MB)", used, u.DiskQuotaMB))
-		SyncAccountHoldWeb(u.Username)
-		return
-	}
-	if u.BandwidthLimitMB > 0 && u.BandwidthUsedMB >= u.BandwidthLimitMB {
-		_ = SetAccountHold(u.Username, "bandwidth", "Monthly bandwidth limit exceeded")
-		SyncAccountHoldWeb(u.Username)
-		return
-	}
+	_, held := os.Stat(accountFlagPath(u.Username))
 	ClearAccountHold(u.Username)
-	SyncAccountHoldWeb(u.Username)
+	if held == nil {
+		SyncAccountHoldWeb(u.Username)
+	}
+}
+
+func nonEmpty(v, def string) string {
+	if strings.TrimSpace(v) == "" {
+		return def
+	}
+	return v
 }
 
 func diskUsedMB(home string) int {
@@ -263,4 +267,3 @@ func ApacheAccountHoldSnippet(owner string) string {
 
 `, accountStatusWeb, accountStatusWeb, accountFlagPath(owner))
 }
-

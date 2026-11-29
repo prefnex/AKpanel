@@ -61,19 +61,15 @@ func ApplyAccountPHPVersion(username, version string) (string, error) {
 	return version, nil
 }
 
-// accountPoolCaps returns the home directory and the package's FPM caps for an account.
+// accountPoolCaps returns the home directory, PHP worker cap and PHP memory_limit (MB, 0 =
+// unlimited) in force for an account.
 func accountPoolCaps(user *UserAccount) (home string, maxChildren, ramMB int) {
-	maxChildren, ramMB = 5, user.RAMLimitMB
-	if user.PackageID != "" {
-		if pkg, err := NewPackagesService().GetPackage(user.PackageID); err == nil && pkg != nil {
-			maxChildren, ramMB = pkg.EffectiveMaxPHPChildren(), pkg.EffectiveRAMLimitMB()
-		}
-	}
+	l := ResolveAccountLimits(user)
 	home = strings.TrimSpace(user.HomeDir)
 	if home == "" {
 		home = paths.UserHome(user.Username)
 	}
-	return home, maxChildren, ramMB
+	return home, l.MaxPHPChildren, l.PHPMemoryMB
 }
 
 // AccountPHPVersionsInUse lists the installed PHP versions an account's sites run on: the

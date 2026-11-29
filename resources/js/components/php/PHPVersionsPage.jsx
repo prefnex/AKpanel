@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { motion } from 'motion/react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Cpu, DownloadCloud, Layers, MoreHorizontal, RefreshCw, Server, SlidersHorizontal, Terminal, Trash2,
+  Cpu, DownloadCloud, Hammer, Layers, Lock, MoreHorizontal, RefreshCw, Server, SlidersHorizontal, Tag, Terminal, Trash2,
 } from 'lucide-react';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -24,12 +24,15 @@ import { staggerContainer, staggerItem } from '@/lib/motion';
 import { api } from '@/lib/api';
 import { fpmStatus, usePHPRuntime } from './PHPRuntimeContext';
 import PHPRepoCard, { usePHPRepo } from './PHPRepoCard';
+import PHPBuildsDialog, { usePHPBranches } from './PHPBuildsDialog';
 
 // Every PHP branch the panel knows: what is installed, what this OS can install, and the
 // actions for each (defaults, settings, removal).
 export default function PHPVersionsPage() {
   const { versionsQuery, all, installed, cli, serverDefault, toolsVersion, refresh, startUninstall } = usePHPRuntime();
   const [removing, setRemoving] = useState(null);
+  const [builds, setBuilds] = useState(null);
+  const branches = usePHPBranches().data || [];
   const repo = usePHPRepo().data;
   const pending = repo?.pending || [];
 
@@ -81,10 +84,14 @@ export default function PHPVersionsPage() {
               pending={pending.includes(v.version)}
               osName={repo?.os?.name}
               onRemove={() => setRemoving(v.version)}
+              branch={branches.find((b) => b.version === v.version)}
+              onBuilds={() => setBuilds(v.version)}
             />
           ))}
         </motion.div>
       )}
+
+      <PHPBuildsDialog version={builds} onClose={() => setBuilds(null)} />
 
       <RemoveDialog
         version={removing}
@@ -95,7 +102,7 @@ export default function PHPVersionsPage() {
   );
 }
 
-function VersionCard({ v, isDefault, isCLI, isTools, onRemove, pending, osName }) {
+function VersionCard({ v, isDefault, isCLI, isTools, onRemove, pending, osName, branch, onBuilds }) {
   const loaded = (v.extensions || []).filter((e) => e.is_installed).length;
   const notInRepos = !v.is_installed && v.is_available === false && !pending;
   return (
@@ -109,6 +116,15 @@ function VersionCard({ v, isDefault, isCLI, isTools, onRemove, pending, osName }
               {isCLI && <Badge variant="muted"><Terminal className="h-3 w-3" />CLI</Badge>}
               {isTools && <Badge variant="muted" title="Roundcube and phpMyAdmin run on this version, independent of the default">Webmail · phpMyAdmin</Badge>}
             </div>
+            {branch && v.is_installed && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                <Badge variant="outline" className="font-mono"><Tag className="h-3 w-3" />{branch.running_version || branch.cli_running_version}</Badge>
+                {branch.active_build && <Badge variant="info"><Hammer className="h-3 w-3" />Source build</Badge>}
+                {branch.held && <Badge variant="warning"><Lock className="h-3 w-3" />Held</Badge>}
+                {branch.update_available && <Badge variant="muted" title="A newer packaged release is available">{branch.candidate} available</Badge>}
+                {!branch.fpm_installed && <Badge variant="muted">CLI only</Badge>}
+              </div>
+            )}
             <p className="mt-1 truncate text-xs text-muted-foreground">
               {v.is_installed ? (v.cli_version || `php${v.version}`)
                 : pending ? 'Queued by the installer — installs automatically'
@@ -131,6 +147,7 @@ function VersionCard({ v, isDefault, isCLI, isTools, onRemove, pending, osName }
         <div className="mt-auto flex items-center justify-end gap-2 pt-4">
           {v.is_installed ? (
             <>
+              <Button variant="ghost" size="sm" onClick={onBuilds}><Tag />Version</Button>
               <Button variant="outline" size="sm" asChild>
                 <Link to={`/php/ini?v=${v.version}`}><SlidersHorizontal />Settings</Link>
               </Button>
@@ -142,6 +159,7 @@ function VersionCard({ v, isDefault, isCLI, isTools, onRemove, pending, osName }
                   <DropdownMenuItem asChild><Link to={`/php/fpm?v=${v.version}`}><Cpu />FPM pool & service</Link></DropdownMenuItem>
                   <DropdownMenuItem asChild><Link to={`/php/extensions?v=${v.version}`}><Layers />Extensions</Link></DropdownMenuItem>
                   <DropdownMenuItem asChild><Link to={`/php/install/${v.version}`}><DownloadCloud />Add packages</Link></DropdownMenuItem>
+                  <DropdownMenuItem onSelect={onBuilds}><Tag />Exact version & builds</DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem className="text-destructive focus:text-destructive" disabled={isDefault} onSelect={onRemove}>
                     <Trash2 />Remove PHP {v.version}

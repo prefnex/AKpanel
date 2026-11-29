@@ -98,7 +98,7 @@ func (c *ClientController) Login(ctx http.Context) http.Response {
 			}
 
 			if valid {
-				if u.Status == "suspended" {
+				if u.Status == "suspended" && !services.IsLimitSuspension(&u) {
 					return ctx.Response().Status(403).Json(http.Json{
 						"status":  false,
 						"message": "This hosting account is suspended: " + u.SuspendedReason,
@@ -372,35 +372,87 @@ func (c *ClientController) UpdateDNSRecord(ctx http.Context) http.Response {
 	})
 }
 
-// GET /api/client/databases
+// GET /api/client/databases — databases, users, grants and the privilege list.
 func (c *ClientController) Databases(ctx http.Context) http.Response {
 	username := c.getUsername(ctx)
-	dbs, err := c.clientService.GetDatabases(username)
+	ov, err := services.MySQLAccountOverview(username)
 	if err != nil {
 		return ctx.Response().Status(500).Json(http.Json{"status": false, "message": err.Error()})
 	}
-	return ctx.Response().Success().Json(http.Json{"status": true, "data": dbs, "databases": dbs})
+	return ctx.Response().Success().Json(http.Json{"status": true, "data": ov.Databases, "databases": ov.Databases, "overview": ov})
 }
 
-// POST /api/client/databases
+// POST /api/client/databases — create a database; optionally a user with privileges on it.
 func (c *ClientController) StoreDatabase(ctx http.Context) http.Response {
 	username := c.getUsername(ctx)
 	var req struct {
-		DatabaseName string `json:"database_name"`
-		DatabaseUser string `json:"database_user"`
-		Password     string `json:"password"`
+		DatabaseName string   `json:"database_name"`
+		DatabaseUser string   `json:"database_user"`
+		Password     string   `json:"password"`
+		Privileges   []string `json:"privileges"`
 	}
-	if err := ctx.Request().Bind(&req); err != nil || req.DatabaseName == "" || req.Password == "" {
-		return ctx.Response().Status(400).Json(http.Json{"status": false, "message": "Database name and password are required."})
+	if err := bindJSON(ctx, &req); err != nil || strings.TrimSpace(req.DatabaseName) == "" {
+		return ctx.Response().Status(422).Json(http.Json{"status": false, "message": "Database name is required."})
 	}
+	db, err := services.CreateAccountDatabase(username, req.DatabaseName, req.DatabaseUser, req.Password, req.Privileges)
+	if err != nil {
+		return ctx.Response().Status(422).Json(http.Json{"status": false, "message": err.Error()})
+	}
+	return ctx.Response().Success().Json(http.Json{"status": true, "message": fmt.Sprintf("Database %s created", db)})
+}
 
-	if err := c.clientService.CreateDatabase(username, req.DatabaseName, req.DatabaseUser, req.Password); err != nil {
-		return ctx.Response().Status(500).Json(http.Json{"status": false, "message": err.Error()})
+// dbAction runs one database-user action from a JSON body.
+func (c *ClientController) dbAction(ctx http.Context, run func(account string, req dbUserReq) (string, error)) http.Response {
+	var req dbUserReq
+	if err := bindJSON(ctx, &req); err != nil {
+		return ctx.Response().Status(422).Json(http.Json{"status": false, "message": "Invalid request"})
 	}
+	msg, err := run(c.getUsername(ctx), req)
+	if err != nil {
+		return ctx.Response().Status(422).Json(http.Json{"status": false, "message": err.Error()})
+	}
+	return ctx.Response().Success().Json(http.Json{"status": true, "message": msg})
+}
 
-	return ctx.Response().Success().Json(http.Json{
-		"status":  true,
-		"message": fmt.Sprintf("Database '%s_%s' provisioned successfully!", username, req.DatabaseName),
+type dbUserReq struct {
+	User       string   `json:"user"`
+	Database   string   `json:"database"`
+	Password   string   `json:"password"`
+	Privileges []string `json:"privileges"`
+}
+
+// POST /api/client/databases/users
+func (c *ClientController) StoreDatabaseUser(ctx http.Context) http.Response {
+	return c.dbAction(ctx, func(a string, r dbUserReq) (string, error) {
+		return "Database user created", services.CreateAccountDBUser(a, r.User, r.Password)
+	})
+}
+
+// POST /api/client/databases/users/password
+func (c *ClientController) DatabaseUserPassword(ctx http.Context) http.Response {
+	return c.dbAction(ctx, func(a string, r dbUserReq) (string, error) {
+		return "Password changed", services.SetAccountDBUserPassword(a, r.User, r.Password)
+	})
+}
+
+// POST /api/client/databases/users/delete
+func (c *ClientController) DeleteDatabaseUser(ctx http.Context) http.Response {
+	return c.dbAction(ctx, func(a string, r dbUserReq) (string, error) {
+		return "Database user deleted", services.DeleteAccountDBUser(a, r.User)
+	})
+}
+
+// POST /api/client/databases/grant — set a user's privileges on a database.
+func (c *ClientController) GrantDatabase(ctx http.Context) http.Response {
+	return c.dbAction(ctx, func(a string, r dbUserReq) (string, error) {
+		return "Privileges saved", services.GrantAccountDB(a, r.User, r.Database, r.Privileges)
+	})
+}
+
+// POST /api/client/databases/revoke — remove a user's access to a database.
+func (c *ClientController) RevokeDatabase(ctx http.Context) http.Response {
+	return c.dbAction(ctx, func(a string, r dbUserReq) (string, error) {
+		return "Access removed", services.RevokeAccountDB(a, r.User, r.Database)
 	})
 }
 
@@ -746,3 +798,19 @@ func (c *ClientController) WebmailSSO(ctx http.Context) http.Response {
 	return ctx.Response().Success().Json(http.Json{"status": true, "url": "/webmail/sso?token=" + token})
 }
 
+
+// POST /api/client/account/recheck — measure usage now (after cleaning up), which lifts a
+// limit suspension when the account is back under.
+func (c *ClientController) RecheckUsage(ctx http.Context) http.Response {
+	username := c.getUsername(ctx)
+	services.RemeasureAccount(username)
+	stats, err := c.clientService.GetDashboardStats(username)
+	if err != nil {
+		return ctx.Response().Status(500).Json(http.Json{"status": false, "message": err.Error()})
+	}
+	msg := "Usage measured — your account is within its limits"
+	if stats.Status == "suspended" {
+		msg = "Still over the limit: " + stats.SuspendedReason
+	}
+	return ctx.Response().Success().Json(http.Json{"status": true, "message": msg, "data": stats})
+}

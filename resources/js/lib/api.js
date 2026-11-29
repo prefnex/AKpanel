@@ -20,6 +20,11 @@ function tokenFor(url) {
   }
 }
 
+/** authToken returns the bearer token the API client would send for url (for XHR uploads). */
+export function authToken(url) {
+  return tokenFor(url);
+}
+
 function messageFrom(body, status) {
   if (body && typeof body === 'object') {
     return body.message || body.error || `Request failed (${status})`;

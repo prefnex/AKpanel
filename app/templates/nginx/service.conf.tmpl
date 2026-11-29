@@ -15,6 +15,8 @@ server {
     server_name _;
     root {{.Root}};
     index index.php index.html;
+    # phpMyAdmin imports and Roundcube attachments (PHP's own limits apply on top).
+    client_max_body_size 1024m;
 {{- range .Rewrites}}
     {{.}}
 {{- end}}
@@ -108,6 +110,7 @@ server {
         return 301 /webmail/;
     }
     location /webmail/ {
+        client_max_body_size 100m;
         proxy_pass http://127.0.0.1:8086/;
         include /etc/nginx/snippets/akpanel-proxy.conf;
     }
@@ -123,6 +126,7 @@ server {
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
     }
 {{- else if eq .Kind "webmail"}}
+    client_max_body_size 100m;
     location / {
         proxy_pass http://127.0.0.1:8086;
         include /etc/nginx/snippets/akpanel-proxy.conf;
@@ -134,8 +138,12 @@ server {
         try_files $uri $uri/ =404;
     }
 {{- else if or (eq .Kind "client_panel") (eq .Kind "proxy")}}
+    # File manager uploads: no size cap here (the panel checks quota) and streamed straight
+    # through, so the browser's progress bar follows the real transfer.
+    client_max_body_size 0;
     location / {
         proxy_pass http://127.0.0.1:{{.Port}};
+        proxy_request_buffering off;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade_akpanel;

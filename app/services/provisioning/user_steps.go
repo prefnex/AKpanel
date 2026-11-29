@@ -59,27 +59,25 @@ func (s *ValidateUserPlanStep) Execute(ctx context.Context, plan *UserProvisionP
 			pkg, _ = pkgSvc.GetPackage("starter")
 		}
 	}
+	if plan.Overrides != nil {
+		if err := plan.Overrides.Validate(); err != nil {
+			return err
+		}
+	}
 	if pkg != nil {
 		plan.PackageID = pkg.ID
 		plan.PackageName = pkg.Name
 		plan.PHPVersion = pkg.DefaultPHPVersion
 		plan.WebEngine = pkg.DefaultWebEngine
-		if plan.ProcessLimit <= 0 {
-			plan.ProcessLimit = pkg.Nproc
-		}
-		if plan.OpenFilesLimit <= 0 {
-			plan.OpenFilesLimit = pkg.Nofile
-		}
-		if plan.InodeLimit <= 0 {
-			plan.InodeLimit = pkg.MaxInodes
-		}
-		if plan.MaxPHPChildren <= 0 {
-			plan.MaxPHPChildren = pkg.EffectiveMaxPHPChildren()
-		}
-		if plan.RAMLimitMB <= 0 {
-			plan.RAMLimitMB = pkg.EffectiveRAMLimitMB()
-		}
 	}
+	// Limits come from the package; the account's own overrides (if any) win.
+	probe := &services.UserAccount{PackageID: plan.PackageID}
+	if plan.Overrides != nil {
+		probe.Overrides = *plan.Overrides
+	}
+	lim := services.ResolveAccountLimits(probe)
+	plan.ProcessLimit, plan.OpenFilesLimit, plan.InodeLimit = lim.MaxProcesses, lim.OpenFiles, lim.Inodes
+	plan.MaxPHPChildren, plan.RAMLimitMB = lim.MaxPHPChildren, lim.PHPMemoryMB
 	// The package's engine is the account's request; the mode decides what is allowed.
 	// No package version → server default for the backend that will run the main domain.
 	if paths.PHPFPMInstalled(plan.PHPVersion) {
@@ -89,17 +87,8 @@ func (s *ValidateUserPlanStep) Execute(ctx context.Context, plan *UserProvisionP
 		eff := domain.ResolveStack(services.CurrentMode(), domain.SiteStack{SiteType: domain.SiteTypePHP, Backend: backend}, false)
 		plan.PHPVersion = paths.DefaultPHPVersionFor(string(eff.Backend))
 	}
-	if plan.ProcessLimit <= 0 {
-		plan.ProcessLimit = 40
-	}
-	if plan.OpenFilesLimit <= 0 {
-		plan.OpenFilesLimit = 200
-	}
 	if plan.MaxPHPChildren <= 0 {
 		plan.MaxPHPChildren = 5
-	}
-	if plan.RAMLimitMB <= 0 {
-		plan.RAMLimitMB = 256
 	}
 	if plan.Language == "" {
 		plan.Language = "en"
@@ -212,11 +201,6 @@ func (s *CreateLinuxUserStep) Execute(ctx context.Context, plan *UserProvisionPl
 	_ = exec.Command("usermod", "-aG", plan.Username, "www-data").Run()
 	services.ApplySSHJailToUser(plan.Username, plan.ShellAccess)
 
-	limits := fmt.Sprintf("%s soft nproc %d\n%s hard nproc %d\n%s soft nofile %d\n%s hard nofile %d\n",
-		plan.Username, plan.ProcessLimit, plan.Username, plan.ProcessLimit*2,
-		plan.Username, plan.OpenFilesLimit, plan.Username, plan.OpenFilesLimit*2)
-	_ = os.WriteFile(fmt.Sprintf("/etc/security/limits.d/%s.conf", plan.Username), []byte(limits), 0644)
-
 	progressLog(plan, s.Name(), 18, fmt.Sprintf("Linux user %s created", plan.Username))
 	return nil
 }
@@ -281,7 +265,7 @@ func (s *CreatePHPFMPPoolStep) Execute(ctx context.Context, plan *UserProvisionP
 	if err := services.NewPHPManagerService().WriteUserFPMPool(plan.Username, ver, plan.HomeDir, plan.MaxPHPChildren, plan.RAMLimitMB); err != nil {
 		return err
 	}
-	s.poolFile = fmt.Sprintf("/etc/php/%s/fpm/pool.d/%s.conf", ver, plan.Username)
+	s.poolFile = paths.AccountFPMConf(ver, plan.Username)
 	sock := paths.PHPSocketForUser(ver, plan.Username)
 	for i := 0; i < 20; i++ {
 		if _, err := os.Stat(sock); err == nil {
@@ -301,6 +285,7 @@ func (s *CreatePHPFMPPoolStep) Execute(ctx context.Context, plan *UserProvisionP
 
 func (s *CreatePHPFMPPoolStep) Rollback(ctx context.Context, plan *UserProvisionPlan) error {
 	if s.poolFile != "" {
+		services.RemoveAccountResources(plan.Username)
 		_ = os.Remove(s.poolFile)
 	}
 	return nil
@@ -586,7 +571,7 @@ func (s *PersistUserRecordStep) Execute(ctx context.Context, plan *UserProvision
 		SetupTime: time.Now().Format("2006-01-02 15:04:05"),
 		PackageID: plan.PackageID, PackageName: plan.PackageName,
 		IsReseller: plan.IsReseller, Language: plan.Language, HomeDir: plan.HomeDir,
-		Status: "active", DiskQuotaMB: 0, AutoSSL: plan.AutoSSL, BackupEnabled: plan.BackupEnabled,
+		Status: "active", AutoSSL: plan.AutoSSL, BackupEnabled: plan.BackupEnabled,
 		DomainsCount: 1, DatabasesCount: dbCount, FTPCount: 1, ShellAccess: plan.ShellAccess,
 		WebEngine: plan.WebEngine, PHPVersion: plan.PHPVersion,
 		MaxProcesses: plan.ProcessLimit, OpenFilesLimit: plan.OpenFilesLimit, InodesLimit: plan.InodeLimit,
@@ -594,8 +579,16 @@ func (s *PersistUserRecordStep) Execute(ctx context.Context, plan *UserProvision
 		CreatedAt:  time.Now().Format("2006-01-02"),
 	}
 
+	if plan.Overrides != nil {
+		plan.ResultUser.Overrides = *plan.Overrides
+	}
 	if err := services.NewUserAccountService().SaveUser(*plan.ResultUser); err != nil {
 		return err
+	}
+	// Resolve and apply the package limits (slice, pool, ulimits, quota) now the record exists.
+	_ = services.ApplyAccountLimits(plan.Username)
+	if u, err := services.NewUserAccountService().GetUser(plan.Username); err == nil {
+		plan.ResultUser = u
 	}
 
 	if plan.MainDomain != "" && facades.Orm() != nil {
