@@ -4,6 +4,51 @@ All notable changes to AKpanel are listed here. Versions follow [Semantic Versio
 
 ## [Unreleased]
 
+## [v0.4.0] - 2026-11-29
+
+### Added
+- **Per-account RAM, CPU, process and disk I/O limits, enforced by the kernel.** Every account
+  runs its PHP-FPM in its own cgroup slice (`akpuser-<user>.slice`, one FPM master per PHP version
+  as `akpanel-php<ver>-<user>.service`), so a script that asks for more memory than the plan
+  allows is stopped by the kernel whatever its php.ini or `.user.ini` says. SSH/SFTP sessions get
+  the same caps. Packages gain **Account RAM**, **CPU %** and **Disk I/O MB/s**; existing accounts
+  move to their own FPM master on the first start of this release (same socket, no vhost change).
+- **Account limits dialog** (Users → gauge button): every limit follows the package unless set to
+  a custom value or **Unlimited** for that one account (API: `overrides`, `0` = package, `-1` =
+  unlimited). Live disk, RAM and bandwidth usage and OOM kills are shown next to it.
+- **Disk, inode and bandwidth limits are enforced.** The panel measures every account every few
+  minutes (home, mail and databases; web traffic from the nginx logs) and suspends an account that
+  reaches a limit: its sites show the hold page and nothing new can be uploaded or created. The
+  owner can still sign in to delete things, and the suspension lifts itself once usage is back
+  under (or the plan grows, or a new month starts). Uploads that would not fit are refused up front.
+- **Database users and privileges, cPanel style.** A database no longer needs a user; users are
+  created separately, can reach several databases, and each grant has its own privileges (all,
+  read & write, read only, or any custom set). Grants name exactly one database (`_` is escaped).
+- **Exact PHP versions.** PHP → Versions shows the precise release each branch runs, can **hold**
+  a branch at its packaged release, and can **build any php.net release** (e.g. 8.3.13, SHA-256
+  checked, with every extension the server has enabled compiled from the same source) and switch
+  the branch to it — php.ini, pools and sites stay as they are; a build whose extensions do not
+  all load is refused, and one that does not start is rolled back. PHP can also be installed **CLI only**, and a
+  branch's FPM can be removed while keeping its CLI.
+- **New file manager**: drag and drop files or whole folders, multi-file uploads with live
+  progress, speed, ETA, cancel and retry; folder tree, breadcrumbs, multi-select with keyboard
+  shortcuts, context menu, tabbed code editor, permissions editor, compress/extract, move/copy,
+  search inside files, URL downloads, Git clone, light and dark themes.
+
+### Fixed
+- Uploads larger than 1 MB failed through `cpanel.<domain>` (nginx default body limit) with no
+  progress shown; webmail attachments and phpMyAdmin imports had the same limit.
+- Package limits were not applied: new accounts got no disk quota, the client dashboard showed
+  invented numbers (database/domain/mailbox caps, bandwidth), and database, mailbox, FTP and
+  domain counts were never checked against the plan.
+- phpMyAdmin warned that `session.gc_maxlifetime` is lower than its login cookie validity.
+- The DNS record and FTP dialogs drew a second focus ring inside the name field.
+- The panel felt slow: its ~2 MB of JavaScript was sent uncompressed and re-requested on every
+  load, and the client dashboard walked the whole home folder every 30 seconds. Assets are now
+  gzip-compressed and hashed chunks cached for a year; usage comes from the periodic measurement.
+- The client PHP page offered a memory limit that `.user.ini` could never apply; it now shows
+  the plan's cap.
+
 ## [v0.3.0] - 2026-11-28
 
 Backups, per-site PHP, a redesigned client portal, and fixes found on a fresh Ubuntu 26.04 VPS
