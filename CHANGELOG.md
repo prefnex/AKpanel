@@ -2,7 +2,126 @@
 
 All notable changes to AKpanel are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [v0.5.0] - 2026-11-30
+
+### Security
+- **Redis accepted connections without a password, with full rights** (any site's code could read
+  or wipe every account's data and write files as the redis user). The ACL file was never
+  loaded: stock Ubuntu configs mention it in a comment, which the panel took for an active
+  line. Fixed, the `default` user is off, and accounts now get **their own Redis** (Unix socket in
+  their home, mode 0700, no TCP port, inside their RAM limit) instead of a shared one where
+  SCAN, RANDOMKEY, DBSIZE and INFO revealed other accounts' keys.
+- **The panel's internal port (127.0.0.1:2088) accepted requests from any local process.** A
+  hosting account's script could bypass the admin IP allowlist and choose its own `X-Real-IP`
+  to guess the root password without a rate limit. The port now only accepts the front
+  listener (an in-memory secret) and our nginx (a root-only secret snippet), and `X-Real-IP` is
+  only believed from them. The sign-in limiter also caps failures per account name across all
+  addresses.
+- **Changing the SSH port could lock the administrator out** on Ubuntu 22.10+ (socket-activated
+  SSH kept listening on 22 while the firewall closed it). The port change now restarts
+  `ssh.socket`, checks that the new port really answers and only then closes the old one.
+- Panel data (`dns_settings.json` with the Cloudflare token, cluster settings, every account's
+  forwarders, auto-replies and zones, the panel database and logs) was readable by hosting
+  accounts. It is root-only now, checked at boot and every hour.
+- Accounts could see each other's processes and share `/tmp`. Each account's PHP gets a
+  private `/tmp`; hiding other users' processes is one click in the security center.
+- Legacy PostgreSQL provisioning created a database every other account could connect to; it
+  is gone (accounts create isolated PostgreSQL databases themselves).
+- Shell commands built from strings (mail usage, gateway lookup, PostgreSQL create/drop) run
+  without a shell; root ownership fixes never follow symlinks; client paths are checked through
+  symlinked parents of folders that do not exist yet.
+- Signing out now survives a panel restart (sessions are stored), password changes, admin
+  suspensions and deletions sign the account's browsers out, and password hashes are no longer
+  sent to the browser.
+- phpMyAdmin and Adminer sign-in links are single-use (the web server can delete them now).
+- The unchecked Adminer 4.8.1 download on every start is gone.
+
+### Added
+- **Panel access security** (off until you turn it on): two-factor sign-in (TOTP, recovery
+  codes, no code reuse) for root and for every account, IP allowlist for the server panel and per
+  account, session lifetime and idle timeout, sessions tied to their IP, active sessions with
+  sign-out, sign-in history. `akpanel-security-reset` on the server undoes a lockout.
+- **Security center:** checks for firewall, brute-force protection, public database ports,
+  Redis, SSH, two-factor, updates, process isolation, panel files, kernel hardening and malware,
+  with one-click fixes where it is safe.
+- **Firewall page:** real rules, blocked addresses, open ports against the rules, presets;
+  turning it on always keeps SSH and the panels open. **fail2ban** with jails for SSH, panel
+  sign-ins (failed sign-ins are banned at the firewall), mail and repeat offenders.
+- **SSH page:** port, root sign-in, password sign-in (refused without a key), attempts, root's
+  keys.
+- **Malware scanner** (server and per account): web shells, encoded eval, code run from request
+  input, reverse shells (PHP, Python, Perl, shell), PHP in images and upload folders, .htaccess
+  tricks; optional ClamAV; quarantine and restore; nightly scan.
+- **Updates & maintenance:** pending updates with security ones marked, security-only or full
+  upgrades (configuration kept, pinned packages untouched, web servers checked afterwards),
+  automatic security updates, restart-needed notice, services, disk usage and clean-up.
+- **A real terminal:** a root shell on a PTY with xterm.js (tabs, full-screen programs, search,
+  links), root only, same-origin, 30-minute idle limit, sessions logged. Replaces the one-command
+  terminal.
+- Redis page for accounts (start, stop, empty, connection examples).
+- **Client panel: domains in their own pages.** Domains (addon), Subdomains, Parked domains (an
+  extra domain showing a site, with its own DNS zone and certificate) and Redirects (301/302/307/308,
+  exact path or a whole folder, keep the rest of the address, with or without www) plus Force
+  HTTPS per domain. Redirect rules are server-level includes, so they work in every web server
+  profile (nginx, Apache, hybrid, Varnish) and never block certificate renewal.
+- **SSL/TLS page for clients:** certificate state of every domain, a free certificate on request
+  (in the background), and installing a custom certificate — checked first (key matches, names the
+  domain, not expired) so a bad certificate can no longer stop nginx for every site. The admin
+  install path gets the same checks.
+- **Email tools for clients:** forwarders (including catch-all), auto-replies with start and end
+  dates, email filters (from/to/subject/any header/size → folder, copy, forward, delete, reject,
+  mark read), a per-mailbox spam filter (Junk from a score, delete above another), email routing
+  (local / remote MX / backup MX) and an email importer that copies a whole mailbox from any IMAP
+  server (credentials never on a command line). Filters, spam and auto-reply are one Sieve script
+  per mailbox, compiled before it goes live.
+- **Applications installer:** WordPress, Joomla, Drupal, Laravel, Symfony and CodeIgniter in one
+  step — database and user created, run as the account with the site's PHP version. WordPress
+  manager (core / plugin / theme updates, install by slug, activate, delete, maintenance and debug
+  mode, admin password, one-click admin login with a two-minute one-time link), Laravel manager
+  (artisan commands, .env editor, scheduler, maintenance), Drupal cache and database updates, and a
+  clean uninstall. Composer and WP-CLI are installed on first use, checksum-verified.
+- **Node.js applications:** Node.js versions from nodejs.org (checksum-verified) installed by the
+  administrator; clients run apps as systemd services under their own user and inside their
+  resource slice, served through a domain, with start/stop/restart, npm install, npm scripts,
+  environment variables and logs.
+- **PostgreSQL and MongoDB for clients**, installed on demand by the administrator (Databases &
+  runtimes page): databases, users and per-database rights (all / read-write / read-only), other
+  accounts can never connect. PostgreSQL opens in Adminer with one click (only this server, only
+  the account's databases); MongoDB has a built-in browser (collections, find with filters, insert,
+  edit, delete, indexes). MongoDB listens on 127.0.0.1 with authentication and server-side
+  JavaScript turned off. One plan database limit counts MySQL, PostgreSQL and MongoDB together.
+- **Git version control:** clone public or private repositories (per-account deploy key), pull,
+  switch branches, history, a deploy command, and a webhook URL that deploys on every push.
+- **Cloudflare:** connect an API token, then manage the domain's DNS records on Cloudflare (with
+  the proxy toggle), SSL mode, Always Use HTTPS, development mode, cache purge, and copy the local
+  zone to Cloudflare.
+- **Fix account issues:** ownership and permissions back to the account, PHP files 640,
+  FollowSymLinks → SymLinksIfOwnerMatch and stray AddHandler lines removed from .htaccess.
+- The client dashboard shows every tool grouped like the menu.
+
+### Fixed
+- **`cpanel.` / `webmail.` / `mail.` / `ftp.` of a new account showed the server's certificate
+  ("Not secure").** The account's certificate was requested before its site record existed, so
+  the service subdomains were left out of it and never got one of their own. They are now part
+  of the first request, and a check every 6 hours gives any service subdomain that is still
+  uncovered (DNS not pointing here yet at signup, a failed attempt) a certificate of its own.
+- **Wildcard certificates (DNS-01) always failed** with `journal open failed: permission denied`:
+  zone files lived in `/etc/bind/zones`, which AppArmor keeps read-only for named. Zones now live
+  in `/var/lib/bind/zones`; existing ones are moved on start.
+- **DNS record changes made in the panel did not load until named restarted** (`rndc reload`
+  refuses a zone that accepts updates). Zone rewrites now go through `rndc freeze` / `thaw`, and
+  the SOA serial always rises past the live one so DNS cluster secondaries pick changes up.
+- Deleting a DNS zone now also removes its `named.conf.local` stanza.
+- phpMyAdmin single sign-on tokens could be used more than once within their two minutes (the
+  web server could not delete them); they are now single-use.
+- Deleting a domain from the client panel left its site record behind; the client domain list
+  now comes from the site records instead of scanning folders, so subdomains under
+  `domains/<parent>/` are recognised everywhere (document root, mail, apps).
+- Deleting an account also removes its PostgreSQL and MongoDB databases and users, Node.js
+  services, Git repositories, installed-application records and Cloudflare token.
+- The package's domain limit counted subdomains, so a few subdomains could block adding a
+  domain. It now counts the main, addon and parked domains, and the client dashboard shows
+  the same number.
 
 ## [v0.4.0] - 2026-11-29
 

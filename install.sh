@@ -8,7 +8,7 @@ set +e
 # Default Settings
 DEFAULT_REPO="prefnex/AKpanel"
 GITHUB_REPO="${AKPANEL_REPO:-$DEFAULT_REPO}"
-DEFAULT_VERSION="v0.4.0"
+DEFAULT_VERSION="v0.5.0"
 INSTALL_DIR="/opt/akpanel"
 LOG_FILE="/var/log/akpanel-install.log"
 
@@ -882,14 +882,16 @@ provision_bind_master_zone() {
         [ "$host_label" = "$hostname" ] && host_label=""
     fi
 
-    mkdir -p /etc/bind/zones /etc/akpanel
+    mkdir -p /var/lib/bind/zones /etc/akpanel
+    chown root:bind /var/lib/bind/zones 2>/dev/null || true
+    chmod 2775 /var/lib/bind/zones
     if [ -f /etc/bind/named.conf ] && ! grep -q 'named.conf.local' /etc/bind/named.conf 2>/dev/null; then
         echo 'include "/etc/bind/named.conf.local";' >> /etc/bind/named.conf
     fi
 
     local serial
     serial=$(date +%Y%m%d%H)
-    local zone_file="/etc/bind/zones/db.${root_domain}"
+    local zone_file="/var/lib/bind/zones/db.${root_domain}"
     cat > "$zone_file" << ZONE_EOF
 \$TTL 14400
 @ IN SOA ${ns1}. admin.${root_domain}. (
@@ -1213,7 +1215,7 @@ task_step3() {
 
     akp_progress 58 "Configuring BIND 9"
     # Setup BIND 9 Authoritative Nameserver configuration
-    mkdir -p /etc/bind /var/cache/bind /etc/bind/zones
+    mkdir -p /etc/bind /var/cache/bind /var/lib/bind/zones
     cat << 'EOF' > /etc/bind/named.conf.options
 options {
     directory "/var/cache/bind";
@@ -1345,7 +1347,7 @@ MYCNF
     chmod 770 /var/lib/phpmyadmin/sessions 2>/dev/null || true
     rm -f /usr/share/phpmyadmin/phpmyadmin 2>/dev/null || true
 
-    mkdir -p /etc/akpanel /var/www/sites/default/public /var/log/akpanel /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/bind/zones /etc/opendkim/keys /var/vmail "$INSTALL_DIR"
+    mkdir -p /etc/akpanel /var/www/sites/default/public /var/log/akpanel /etc/nginx/sites-available /etc/nginx/sites-enabled /var/lib/bind/zones /etc/opendkim/keys /var/vmail "$INSTALL_DIR"
     chmod 700 /etc/opendkim/keys 2>/dev/null || true
     getent group vmail >/dev/null 2>&1 || groupadd -g 5000 vmail 2>/dev/null || groupadd vmail 2>/dev/null || true
     id vmail >/dev/null 2>&1 || useradd -g vmail -u 5000 -d /var/vmail -M -s /usr/sbin/nologin vmail 2>/dev/null || useradd -g vmail -d /var/vmail -M -s /usr/sbin/nologin vmail 2>/dev/null || true
