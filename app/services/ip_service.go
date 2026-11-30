@@ -207,11 +207,10 @@ func (s *IPService) getPrimaryOutboundIP() string {
 }
 
 func (s *IPService) getDefaultGateway(iface string) string {
-	cmd := exec.Command("bash", "-c", fmt.Sprintf("ip route show dev %s default 2>/dev/null | awk '{print $3}'", iface))
+	cmd := exec.Command("ip", "route", "show", "dev", iface, "default")
 	if out, err := cmd.Output(); err == nil {
-		gw := strings.TrimSpace(string(out))
-		if gw != "" {
-			return gw
+		if f := strings.Fields(string(out)); len(f) >= 3 && f[0] == "default" && f[1] == "via" {
+			return f[2]
 		}
 	}
 	return ""

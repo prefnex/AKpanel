@@ -150,7 +150,7 @@ func builtinServices() []struct {
 	// Roundcube and phpMyAdmin run on their own pinned version (see panel_tools_php.go).
 	toolsSock := "unix:" + paths.PHPSocket(paths.PanelToolsPHPVersion())
 	cert, key := fallbackSSLPaths()
-	return []struct {
+	out := []struct {
 		nginxName, apacheName string
 		view                  serviceView
 	}{
@@ -161,6 +161,16 @@ func builtinServices() []struct {
 			Rewrites: []string{`rewrite ^/phpmyadmin(/.*)$ $1 last;`, `rewrite ^/phpmyadmin$ /index.php last;`},
 		}},
 	}
+	if _, err := os.Stat(filepath.Join(adminerRoot, "index.php")); err == nil {
+		out = append(out, struct {
+			nginxName, apacheName string
+			view                  serviceView
+		}{"akpanel-adminer-internal.conf", "akpanel-adminer-internal.conf", serviceView{
+			Kind: "internal_php", Listen: internalAdminAddr, Root: adminerRoot, PHPSocket: toolsSock, URLPrefix: "/adminer",
+			Rewrites: []string{`rewrite ^/adminer(/.*)$ $1 last;`, `rewrite ^/adminer$ /index.php last;`},
+		}})
+	}
+	return out
 }
 
 func (w *WebStackService) serviceViewFor(s ServiceVhost) serviceView {
@@ -218,6 +228,8 @@ func (w *WebStackService) renderOneService(t *fsTxn, mode domain.Mode, nginxFile
 }
 
 func (w *WebStackService) renderServices(t *fsTxn, mode domain.Mode) error {
+	// The client portal vhosts include this snippet; it must exist before nginx -t.
+	_ = WriteProxySecretSnippet()
 	_ = os.MkdirAll(acmeWebRoot, 0755)
 	if _, err := os.Stat(filepath.Join(acmeWebRoot, "index.php")); err != nil {
 		_ = WriteWelcomeIndex(filepath.Join(acmeWebRoot, "index.php"), "AKpanel", "server")

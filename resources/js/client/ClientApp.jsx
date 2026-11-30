@@ -15,6 +15,26 @@ import { showToast } from '../lib/toast';
 const ClientDashboard = lazy(() => import('./components/ClientDashboard'));
 const ClientWebsitesPage = lazy(() => import('./components/ClientWebsitesPage'));
 const ClientDNSPage = lazy(() => import('./components/ClientDNSPage'));
+const ClientSubdomainsPage = lazy(() => import('./components/ClientSubdomainsPage'));
+const ClientAliasesPage = lazy(() => import('./components/ClientAliasesPage'));
+const ClientRedirectsPage = lazy(() => import('./components/ClientRedirectsPage'));
+const ClientSSLPage = lazy(() => import('./components/ClientSSLPage'));
+const ClientForwardersPage = lazy(() => import('./components/mail/ClientForwardersPage'));
+const ClientAutorespondersPage = lazy(() => import('./components/mail/ClientAutorespondersPage'));
+const ClientFiltersPage = lazy(() => import('./components/mail/ClientFiltersPage'));
+const ClientSpamPage = lazy(() => import('./components/mail/ClientSpamPage'));
+const ClientMailRoutingPage = lazy(() => import('./components/mail/ClientMailRoutingPage'));
+const ClientMailImportPage = lazy(() => import('./components/mail/ClientMailImportPage'));
+const ClientFixAccountPage = lazy(() => import('./components/tools/ClientFixAccountPage'));
+const ClientGitPage = lazy(() => import('./components/tools/ClientGitPage'));
+const ClientCloudflarePage = lazy(() => import('./components/tools/ClientCloudflarePage'));
+const ClientAppsPage = lazy(() => import('./components/apps/ClientAppsPage'));
+const ClientPostgresPage = lazy(() => import('./components/engines/ClientPostgresPage'));
+const ClientMongoPage = lazy(() => import('./components/engines/ClientMongoPage'));
+const ClientNodePage = lazy(() => import('./components/engines/ClientNodePage'));
+const ClientRedisPage = lazy(() => import('./components/engines/ClientRedisPage'));
+const ClientSecurityPage = lazy(() => import('./components/ClientSecurityPage'));
+const ClientMalwarePage = lazy(() => import('./components/ClientMalwarePage'));
 const ClientDatabasesPage = lazy(() => import('./components/ClientDatabasesPage'));
 const FileManagerV2 = lazy(() => import('../components/FileManagerV2'));
 const ClientFTPPage = lazy(() => import('./components/ClientFTPPage'));
@@ -184,8 +204,8 @@ export default function ClientApp() {
         icon={Globe}
         usernameLabel="Account username"
         usernamePlaceholder="e.g. client1"
-        onSubmit={async ({ username, password }) => {
-          const data = await api.post('/api/client/auth/login', { username, password });
+        onSubmit={async ({ username, password, otp }) => {
+          const data = await api.post('/api/client/auth/login', { username, password, otp });
           TOKEN_KEYS.forEach((k) => localStorage.setItem(k, data.token));
           USER_KEYS.forEach((k) => localStorage.setItem(k, JSON.stringify(data.user)));
           setUser(data.user);
@@ -262,12 +282,32 @@ export default function ClientApp() {
           <Route path="/" element={<ClientDashboard stats={stats} showToast={showToast} />} />
           <Route path="/dashboard" element={<Navigate to="/" replace />} />
           <Route path="/websites" element={<ClientWebsitesPage showToast={showToast} onNavigateFiles={openFileManager} />} />
+          <Route path="/subdomains" element={<ClientSubdomainsPage onNavigateFiles={openFileManager} />} />
+          <Route path="/aliases" element={<ClientAliasesPage />} />
+          <Route path="/redirects" element={<ClientRedirectsPage />} />
+          <Route path="/ssl" element={<ClientSSLPage />} />
           <Route path="/dns" element={<ClientDNSPage showToast={showToast} />} />
           <Route path="/databases" element={<ClientDatabasesPage showToast={showToast} username={username} />} />
           <Route path="/files" element={<Navigate to="/filemanager/standalone" replace />} />
           <Route path="/filemanager" element={<Navigate to="/filemanager/standalone" replace />} />
           <Route path="/ftp" element={<ClientFTPPage showToast={showToast} username={username} serverIP={stats?.server_ip} />} />
           <Route path="/emails" element={<ClientEmailsPage showToast={showToast} />} />
+          <Route path="/email/forwarders" element={<ClientForwardersPage />} />
+          <Route path="/email/autoresponders" element={<ClientAutorespondersPage />} />
+          <Route path="/email/filters" element={<ClientFiltersPage />} />
+          <Route path="/email/spam" element={<ClientSpamPage />} />
+          <Route path="/email/routing" element={<ClientMailRoutingPage />} />
+          <Route path="/email/import" element={<ClientMailImportPage />} />
+          <Route path="/postgres" element={<ClientPostgresPage username={username} />} />
+          <Route path="/mongo" element={<ClientMongoPage username={username} />} />
+          <Route path="/node" element={<ClientNodePage />} />
+          <Route path="/redis" element={<ClientRedisPage />} />
+          <Route path="/security" element={<ClientSecurityPage />} />
+          <Route path="/malware" element={<ClientMalwarePage />} />
+          <Route path="/apps" element={<ClientAppsPage username={username} />} />
+          <Route path="/tools/fix" element={<ClientFixAccountPage />} />
+          <Route path="/git" element={<ClientGitPage />} />
+          <Route path="/cloudflare" element={<ClientCloudflarePage />} />
           <Route path="/cron" element={<ClientCronPage showToast={showToast} username={username} />} />
           <Route path="/php" element={<ClientPHPPage showToast={showToast} username={username} serverIP={stats?.server_ip} />} />
           <Route path="/backups" element={<ClientBackupsPage showToast={showToast} stats={stats} />} />

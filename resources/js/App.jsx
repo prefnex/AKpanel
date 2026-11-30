@@ -37,8 +37,9 @@ const SubdomainsPage = lazy(() => import('./pages/admin/websites/SubdomainsPage'
 const CreateWebsiteSheet = lazy(() => import('./pages/admin/websites/CreateWebsiteSheet'));
 const TemplatesShowcase = lazy(() => import('./components/TemplatesShowcase'));
 const DatabasesManager = lazy(() => import('./components/DatabasesManager'));
+const RuntimesPage = lazy(() => import('./components/RuntimesPage'));
 const FileManagerV2 = lazy(() => import('./components/FileManagerV2'));
-const WebTerminal = lazy(() => import('./components/WebTerminal'));
+const TerminalPage = lazy(() => import('./components/terminal/TerminalPage'));
 const PackagesManager = lazy(() => import('./components/PackagesManager'));
 const UsersManager = lazy(() => import('./components/UsersManager'));
 const DNSZonesPage = lazy(() => import('./components/dns/DNSZonesPage'));
@@ -51,7 +52,12 @@ const EmailManager = lazy(() => import('./components/EmailManager'));
 const IPManager = lazy(() => import('./components/IPManager'));
 const ServerSettingsManager = lazy(() => import('./components/ServerSettingsManager'));
 const SSLManager = lazy(() => import('./components/SSLManager'));
-const FirewallManager = lazy(() => import('./components/FirewallManager'));
+const SecurityCenterPage = lazy(() => import('./components/security/SecurityCenterPage'));
+const PanelAccessPage = lazy(() => import('./components/security/PanelAccessPage'));
+const FirewallPage = lazy(() => import('./components/security/FirewallPage'));
+const SSHPage = lazy(() => import('./components/security/SSHPage'));
+const MalwarePage = lazy(() => import('./components/security/MalwarePage'));
+const MaintenancePage = lazy(() => import('./components/security/MaintenancePage'));
 const NotFoundPage = lazy(() => import('./components/NotFoundPage'));
 const BackupsPage = lazy(() => import('./pages/admin/backups/BackupsPage'));
 
@@ -167,8 +173,8 @@ export default function App() {
         subtitle="Server administration console"
         icon={Command}
         defaultUsername="root"
-        onSubmit={async ({ username, password }) => {
-          const json = await api.post('/api/auth/login', { username, password });
+        onSubmit={async ({ username, password, otp }) => {
+          const json = await api.post('/api/auth/login', { username, password, otp });
           if (json.token) localStorage.setItem('ak_token', json.token);
           if (json.user) localStorage.setItem('ak_user', JSON.stringify(json.user));
           setCurrentUser(json.user);
@@ -275,6 +281,7 @@ export default function App() {
             <Route path="install/:version" element={<PHPInstallPage />} />
           </Route>
 
+          <Route path="/runtimes" element={<RuntimesPage />} />
           <Route path="/databases" element={legacy(<DatabasesManager defaultEngine="all" showToast={showToast} />)} />
           <Route path="/databases/mysql" element={legacy(<DatabasesManager defaultEngine="mysql" showToast={showToast} />)} />
           <Route path="/databases/postgres" element={legacy(<DatabasesManager defaultEngine="postgres" showToast={showToast} />)} />
@@ -282,9 +289,14 @@ export default function App() {
           <Route path="/databases/redis" element={legacy(<DatabasesManager defaultEngine="redis" showToast={showToast} />)} />
 
           <Route path="/filemanager" element={<Navigate to="/filemanager/standalone" replace />} />
-          <Route path="/terminal" element={legacy(<WebTerminal showToast={showToast} />)} />
-          <Route path="/firewall" element={legacy(<FirewallManager showToast={showToast} />)} />
-          <Route path="/security" element={<Navigate to="/firewall" replace />} />
+          <Route path="/terminal" element={<TerminalPage />} />
+          <Route path="/security" element={<SecurityCenterPage />} />
+          <Route path="/security/access" element={<PanelAccessPage />} />
+          <Route path="/security/firewall" element={<FirewallPage />} />
+          <Route path="/security/ssh" element={<SSHPage />} />
+          <Route path="/security/malware" element={<MalwarePage />} />
+          <Route path="/maintenance" element={<MaintenancePage />} />
+          <Route path="/firewall" element={<Navigate to="/security/firewall" replace />} />
 
           <Route path="/websites" element={<WebsitesPage onCreate={openCreateSite} />} />
           <Route path="/subdomains" element={<SubdomainsPage />} />

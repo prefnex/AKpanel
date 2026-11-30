@@ -35,7 +35,7 @@ export default function ClientEmailsPage() {
   const [opening, setOpening] = useState('');
 
   const mail = useQuery({ queryKey: ['client', 'emails'], queryFn: () => api.get('/api/client/emails').then((r) => r.data || []) });
-  const sites = useQuery({ queryKey: ['client', 'websites'], queryFn: () => api.get('/api/client/websites').then((r) => r.data || []) });
+  const sites = useQuery({ queryKey: ['client', 'domains'], queryFn: () => api.get('/api/client/domains').then((r) => r.data || []) });
   const domains = (sites.data || []).map((s) => s.domain);
   const refresh = () => qc.invalidateQueries({ queryKey: ['client'] });
 

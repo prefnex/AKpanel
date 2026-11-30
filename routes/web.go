@@ -15,7 +15,6 @@ func Web() {
 	databasesController := controllers.NewDatabasesController()
 	filesController := controllers.NewFilesController()
 	securityController := controllers.NewSecurityController()
-	terminalController := controllers.NewTerminalController()
 	phpMyAdminController := controllers.NewPhpMyAdminController()
 	authController := controllers.NewAuthController()
 	packagesController := controllers.NewPackagesController()
@@ -33,6 +32,7 @@ func Web() {
 	staticAssetMiddleware := middleware.NewStaticAssetMiddleware()
 
 	// Register Global Auth Middleware for full endpoint protection
+	facades.Route().GlobalMiddleware(middleware.NewInternalGateMiddleware())
 	facades.Route().GlobalMiddleware(staticAssetMiddleware)
 	facades.Route().GlobalMiddleware(authMiddleware)
 	facades.Route().GlobalMiddleware(clientAuthMiddleware)
@@ -56,9 +56,11 @@ func Web() {
 	registerPHPRoutes(phpController)
 	registerWebsitesRoutes(websitesController)
 	registerDatabasesRoutes(databasesController)
+	registerRuntimesRoutes(controllers.NewRuntimesController())
+	registerPanelSecurityRoutes(controllers.NewPanelSecurityController())
+	registerSecurityCenterRoutes(controllers.NewSecurityCenterController())
 	registerFilesRoutes(filesController)
 	registerFirewallRoutes(securityController)
-	registerTerminalRoutes(terminalController)
 	registerVarnishRoutes(varnishService)
 	registerClientRoutes(clientController)
 	registerBackupsRoutes(controllers.NewBackupsController())

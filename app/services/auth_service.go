@@ -27,8 +27,8 @@ const (
 	TokenScopeAdmin  = "admin"
 	TokenScopeClient = "client"
 
-	tokenIssuer   = "AKpanel"
-	AdminTokenTTL = 12 * time.Hour
+	tokenIssuer    = "AKpanel"
+	AdminTokenTTL  = 12 * time.Hour
 	ClientTokenTTL = 24 * time.Hour
 )
 
@@ -198,6 +198,27 @@ func (s *AuthService) Authenticate(username, password string) (string, error) {
 	return s.IssueToken(data.Username, "root_admin", TokenScopeAdmin, AdminTokenTTL)
 }
 
+// CheckRootPassword verifies root credentials without signing a token.
+func (s *AuthService) CheckRootPassword(username, password string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, err := s.getRootData()
+	if err != nil {
+		return false
+	}
+	inputUser := strings.TrimSpace(strings.ToLower(username))
+	rootUser := strings.TrimSpace(strings.ToLower(data.Username))
+	validUser := (inputUser == rootUser) || (rootUser == "root" && inputUser == "admin")
+	ok, upgrade := verifyRoot(data, password)
+	if validUser && ok && upgrade {
+		if h, err := bcryptHash(password); err == nil {
+			data.Hash, data.Salt = h, ""
+			_ = s.saveRootData(data)
+		}
+	}
+	return validUser && ok
+}
+
 // ChangePassword updates root password and invalidates every previously issued admin token.
 func (s *AuthService) ChangePassword(oldPassword, newPassword string) error {
 	s.mu.Lock()
@@ -258,7 +279,61 @@ func (s *AuthService) IssueToken(username, role, scope string, ttl time.Duration
 		return "", err
 	}
 	toSign := header + "." + b64(payloadBytes)
+	var claims struct {
+		JTI string `json:"jti"`
+		Exp int64  `json:"exp"`
+	}
+	_ = json.Unmarshal(payloadBytes, &claims)
+	recordSession(&PanelSession{ID: claims.JTI, Scope: scope, User: username, Created: now.Unix(), LastSeen: now.Unix(), Expires: claims.Exp})
 	return toSign + "." + s.sign(toSign), nil
+}
+
+// IssueSession signs a token for a browser sign-in, with the scope's configured lifetime,
+// and records where it came from (shown on the sessions page; used for IP binding).
+func (s *AuthService) IssueSession(username, role, scope, ip, userAgent string) (string, time.Duration, error) {
+	ttl := SessionTTL(scope)
+	tok, err := s.IssueToken(username, role, scope, ttl)
+	if err != nil {
+		return "", 0, err
+	}
+	if claims, ok := s.parse(tok); ok {
+		jti, _ := claims["jti"].(string)
+		sessions.mu.Lock()
+		if ss, ok := sessions.items[jti]; ok {
+			if len(userAgent) > 200 {
+				userAgent = userAgent[:200]
+			}
+			ss.IP, ss.UserAgent = ip, userAgent
+			sessions.dirty = true
+			sessions.flush(true)
+		}
+		sessions.mu.Unlock()
+	}
+	return tok, ttl, nil
+}
+
+// ValidateRequest is ValidateScoped plus the session checks that need the caller's address
+// (IP binding).
+func (s *AuthService) ValidateRequest(tokenStr, scope, ip string) (map[string]any, bool) {
+	claims, ok := s.validateScoped(tokenStr, scope)
+	if !ok {
+		return nil, false
+	}
+	jti, _ := claims["jti"].(string)
+	if !checkSession(jti, scope, ip) {
+		return nil, false
+	}
+	return claims, true
+}
+
+// TokenJTI returns the session id of a valid token ("" otherwise).
+func (s *AuthService) TokenJTI(tokenStr string) string {
+	claims, ok := s.parse(tokenStr)
+	if !ok {
+		return ""
+	}
+	jti, _ := claims["jti"].(string)
+	return jti
 }
 
 func claimInt(claims map[string]any, key string) (int64, bool) {
@@ -309,8 +384,21 @@ func (s *AuthService) parse(tokenStr string) (map[string]any, bool) {
 	return claims, true
 }
 
-// ValidateScoped validates a token and requires it to belong to the given panel scope.
+// ValidateScoped validates a token, requires it to belong to the given panel scope and to
+// have a live session (signed out, idle or revoked sessions fail, across restarts too).
 func (s *AuthService) ValidateScoped(tokenStr, scope string) (map[string]any, bool) {
+	claims, ok := s.validateScoped(tokenStr, scope)
+	if !ok {
+		return nil, false
+	}
+	jti, _ := claims["jti"].(string)
+	if !checkSession(jti, scope, "") {
+		return nil, false
+	}
+	return claims, true
+}
+
+func (s *AuthService) validateScoped(tokenStr, scope string) (map[string]any, bool) {
 	claims, ok := s.parse(tokenStr)
 	if !ok || claims["scope"] != scope {
 		return nil, false
@@ -343,6 +431,7 @@ func (s *AuthService) Revoke(tokenStr string) {
 	}
 	jti, _ := claims["jti"].(string)
 	exp, _ := claimInt(claims, "exp")
+	dropSession(jti)
 	s.revokedMu.Lock()
 	defer s.revokedMu.Unlock()
 	now := time.Now().Unix()

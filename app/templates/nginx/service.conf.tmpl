@@ -151,6 +151,9 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+{{- if eq .Kind "client_panel"}}
+        include /etc/nginx/snippets/akpanel-proxy-secret.conf*;
+{{- end}}
 {{- range $k, $v := .Headers}}
         proxy_set_header {{$k}} {{$v}};
 {{- end}}

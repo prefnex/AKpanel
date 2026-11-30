@@ -14,6 +14,11 @@ func registerProxyRoutes(phpMyAdminController *controllers.PhpMyAdminController,
 	facades.Route().Any("/themes/*path", phpMyAdminController.Proxy)
 	facades.Route().Any("/js/*path", phpMyAdminController.Proxy)
 
+	// Adminer (PostgreSQL / MySQL web client), loopback vhost on 127.0.0.1:8087.
+	adminer := controllers.NewAdminerController()
+	facades.Route().Any("/adminer", adminer.Proxy)
+	facades.Route().Any("/adminer/*path", adminer.Proxy)
+
 	// Roundcube Webmail Web GUI Reverse Proxy (Forwarding transparently to port 8086).
 	// Do not register /webmail/sso as a static sibling of /webmail/*path — Gin panics.
 	facades.Route().Any("/roundcube", webmailController.Proxy)

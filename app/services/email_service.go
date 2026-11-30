@@ -470,10 +470,11 @@ func (s *EmailService) ListAccounts(domain string) []EmailAccount {
 		e := &list[i]
 		mailDir := fmt.Sprintf("/var/vmail/%s/%s", e.Domain, e.Username)
 		if _, err := os.Stat(mailDir); err == nil {
-			cmd := exec.Command("bash", "-c", fmt.Sprintf("du -sm %s 2>/dev/null | awk '{print $1}'", mailDir))
-			if out, err := cmd.Output(); err == nil {
-				if mb, err := strconv.Atoi(strings.TrimSpace(string(out))); err == nil {
-					e.UsedMB = mb
+			if out, err := exec.Command("du", "-sm", "--", mailDir).Output(); err == nil {
+				if f := strings.Fields(string(out)); len(f) > 0 {
+					if mb, err := strconv.Atoi(f[0]); err == nil {
+						e.UsedMB = mb
+					}
 				}
 			}
 		}

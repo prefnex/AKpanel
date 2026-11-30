@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"net"
 	"net/url"
 	"strings"
 
@@ -47,6 +48,18 @@ func sameOriginOK(ctx goravelhttp.Context, usedCookie bool) bool {
 	return strings.EqualFold(u.Host, ctx.Request().Host())
 }
 
+// callerIP is the client address: the front listener puts it in X-Real-IP (taking nginx's
+// value only when nginx itself is the peer), so it is trusted from loopback only.
+func callerIP(ctx goravelhttp.Context) string {
+	ip := ctx.Request().Ip()
+	if parsed := net.ParseIP(ip); parsed != nil && parsed.IsLoopback() {
+		if real := strings.TrimSpace(ctx.Request().Header("X-Real-IP", "")); net.ParseIP(real) != nil {
+			return real
+		}
+	}
+	return ip
+}
+
 // bearerOrCookie extracts the session token. Tokens are never accepted from the query string,
 // since URLs leak into logs, history and Referer headers.
 func bearerOrCookie(ctx goravelhttp.Context, cookieName string) (token string, usedCookie bool) {
@@ -64,7 +77,13 @@ func (m *AuthMiddleware) Handle(ctx goravelhttp.Context) {
 	path := "/" + strings.TrimPrefix(rawPath, "/")
 
 	// 1. Whitelist public auth endpoints, client APIs (handled by ClientAuthMiddleware), phpMyAdmin & its assets, and static build files
-	if strings.HasPrefix(path, "/phpmyadmin") || path == "/index.php" || path == "/url.php" || strings.HasPrefix(path, "/themes/") || strings.HasPrefix(path, "/js/") || strings.HasPrefix(path, "/api/client/") || path == "/api/auth/login" || path == "/login" || strings.HasPrefix(path, "/public/") || strings.HasPrefix(path, "/build/") || strings.HasPrefix(path, "/assets/") || strings.HasPrefix(path, "/webmail") || strings.HasPrefix(path, "/roundcube") {
+	if strings.HasPrefix(path, "/phpmyadmin") || strings.HasPrefix(path, "/adminer") || path == "/index.php" || path == "/url.php" || strings.HasPrefix(path, "/themes/") || strings.HasPrefix(path, "/js/") || strings.HasPrefix(path, "/api/client/") || path == "/api/auth/login" || path == "/login" || strings.HasPrefix(path, "/public/") || strings.HasPrefix(path, "/build/") || strings.HasPrefix(path, "/assets/") || strings.HasPrefix(path, "/webmail") || strings.HasPrefix(path, "/roundcube") {
+		ctx.Request().Next()
+		return
+	}
+
+	// Git deploy webhooks: public by design, authorised by the secret token in the path.
+	if strings.HasPrefix(path, "/api/hooks/git/") {
 		ctx.Request().Next()
 		return
 	}
@@ -79,7 +98,7 @@ func (m *AuthMiddleware) Handle(ctx goravelhttp.Context) {
 	}
 
 	token, usedCookie := bearerOrCookie(ctx, "ak_session")
-	claims, valid := m.authService.ValidateToken(token)
+	claims, valid := m.authService.ValidateRequest(token, services.TokenScopeAdmin, callerIP(ctx))
 	if !valid {
 		// If it is an API request, strictly enforce 401 Unauthorized
 		if strings.HasPrefix(path, "/api/") {

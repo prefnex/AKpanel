@@ -92,3 +92,13 @@ capi -X POST $C/api/client/databases/grant -d '{"user":"demo_e2er","database":"d
 echo "CHECK db_readonly_create=$(MYSQL_PWD='E2eReader#2026' mysql -h127.0.0.1 -u demo_e2er -e 'CREATE TABLE demo_e2e.t(a int)' 2>&1 | grep -c 'command denied')"
 capi -X POST $C/api/client/databases/users/delete -d '{"user":"demo_e2er"}' >/dev/null
 capi -X POST $C/api/client/databases/delete -d '{"database_name":"demo_e2e"}' >/dev/null
+
+# DNS: zones are dynamic (DNS-01 for wildcard certificates) and panel edits still load
+Z=demo.akp.test; K=/etc/bind/keys/akpanel-acme.conf; [ -f $K ] || K=/etc/bind/akpanel-acme.key
+echo "CHECK zone_file=$(grep -A2 "zone \"$Z\"" /etc/bind/named.conf.local | grep -o '/var/lib/bind/zones/[^"]*')"
+printf "server 127.0.0.1\nupdate add _acme-challenge.$Z. 60 IN TXT \"e2e\"\nsend\n" | nsupdate -k $K
+echo "CHECK dns01_txt=$(dig +short @127.0.0.1 TXT _acme-challenge.$Z)"
+s0=$(dig +short @127.0.0.1 SOA $Z | cut -d' ' -f3)
+api -X POST $A/api/dns/record -d "{\"domain\":\"$Z\",\"name\":\"e2eprobe\",\"type\":\"A\",\"value\":\"10.20.30.40\",\"ttl\":300}" >/dev/null
+echo "CHECK dns_edit_live=$(dig +short @127.0.0.1 A e2eprobe.$Z) serial_up=$([ "$(dig +short @127.0.0.1 SOA $Z | cut -d' ' -f3)" -gt "$s0" ] && echo yes || echo no)"
+printf "server 127.0.0.1\nupdate delete _acme-challenge.$Z. TXT\nsend\n" | nsupdate -k $K

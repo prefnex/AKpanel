@@ -75,12 +75,14 @@ func ProvisionPostgreSQLUser(username, password string) error {
 			"SELECT 'CREATE DATABASE \"%s\" OWNER \"%s\"' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '%s')\\gexec",
 		username, username, safePass, dbName, username, dbName,
 	)
-	cmd := exec.Command("su", "-", "postgres", "-c", "psql -v ON_ERROR_STOP=1 -c "+quoteSQL(sql))
-	return cmd.Run()
+	return psql(sql)
 }
 
-func quoteSQL(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\"'\"'`) + "'"
+// psql runs SQL as the postgres superuser without a shell (the SQL is one argument).
+func psql(sql string) error {
+	cmd := exec.Command("runuser", "-u", "postgres", "--", "psql", "-X", "-v", "ON_ERROR_STOP=1", "-c", sql)
+	cmd.Dir = "/tmp"
+	return cmd.Run()
 }
 
 // DropMySQLUser removes scoped MySQL users (best-effort).
@@ -93,5 +95,5 @@ func DropMySQLUser(username string) {
 func DropPostgreSQLUser(username string) {
 	dbName := username + "_db"
 	sql := fmt.Sprintf("DROP DATABASE IF EXISTS \"%s\"; DROP ROLE IF EXISTS \"%s\";", dbName, username)
-	_ = exec.Command("su", "-", "postgres", "-c", "psql -c "+quoteSQL(sql)).Run()
+	_ = psql(sql)
 }

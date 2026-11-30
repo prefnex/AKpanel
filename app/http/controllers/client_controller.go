@@ -53,6 +53,7 @@ func (c *ClientController) Login(ctx http.Context) http.Response {
 	var req struct {
 		Username string `json:"username" form:"username"`
 		Password string `json:"password" form:"password"`
+		OTP      string `json:"otp" form:"otp"`
 	}
 
 	if err := ctx.Request().Bind(&req); err != nil || req.Username == "" || req.Password == "" {
@@ -111,23 +112,40 @@ func (c *ClientController) Login(ctx http.Context) http.Response {
 		}
 	}
 
+	ua := ctx.Request().Header("User-Agent", "")
 	if authenticatedUser == nil {
 		limiter.Fail("client", ip, req.Username)
+		services.RecordLogin(services.LoginEvent{Scope: "client", User: req.Username, IP: ip, UserAgent: ua, Reason: "wrong password"})
 		return ctx.Response().Status(401).Json(http.Json{
 			"status":  false,
 			"message": "Invalid client credentials. Please verify username and password.",
 		})
 	}
+	if !services.ClientIPAllowed(authenticatedUser.Username, ip) {
+		services.RecordLogin(services.LoginEvent{Scope: "client", User: authenticatedUser.Username, IP: ip, UserAgent: ua, Reason: "address not allowed"})
+		return ctx.Response().Status(403).Json(http.Json{"status": false, "message": "Sign-in from this address is not allowed for this account."})
+	}
+	if services.TOTPEnabled(authenticatedUser.Username) {
+		if strings.TrimSpace(req.OTP) == "" {
+			return ctx.Response().Status(401).Json(http.Json{"status": false, "two_factor_required": true, "message": "Enter the code from your authenticator app"})
+		}
+		if !services.VerifySecondFactor(authenticatedUser.Username, req.OTP) {
+			limiter.Fail("client", ip, req.Username)
+			services.RecordLogin(services.LoginEvent{Scope: "client", User: authenticatedUser.Username, IP: ip, UserAgent: ua, Reason: "wrong two-factor code"})
+			return ctx.Response().Status(401).Json(http.Json{"status": false, "two_factor_required": true, "message": "The code is not valid"})
+		}
+	}
 	limiter.Success("client", ip, req.Username)
 
-	tokenString, err := services.NewAuthService().IssueToken(authenticatedUser.Username, role, services.TokenScopeClient, services.ClientTokenTTL)
+	tokenString, ttl, err := services.NewAuthService().IssueSession(authenticatedUser.Username, role, services.TokenScopeClient, ip, ua)
 	if err != nil {
 		return ctx.Response().Status(500).Json(http.Json{
 			"status":  false,
 			"message": "Failed to generate security token.",
 		})
 	}
-	setSessionCookie(ctx, "ak_client_token", tokenString, services.ClientTokenTTL)
+	services.RecordLogin(services.LoginEvent{Scope: "client", User: authenticatedUser.Username, IP: ip, UserAgent: ua, OK: true})
+	setSessionCookie(ctx, "ak_client_token", tokenString, ttl)
 
 	return ctx.Response().Success().Json(http.Json{
 		"status":  true,
@@ -797,7 +815,6 @@ func (c *ClientController) WebmailSSO(ctx http.Context) http.Response {
 	}
 	return ctx.Response().Success().Json(http.Json{"status": true, "url": "/webmail/sso?token=" + token})
 }
-
 
 // POST /api/client/account/recheck — measure usage now (after cleaning up), which lifts a
 // limit suspension when the account is back under.

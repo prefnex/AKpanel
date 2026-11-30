@@ -44,7 +44,7 @@ const (
 	PHPSocketDir = "/run/php"
 
 	// BIND 9 zones directory
-	BINDZonesDir = "/etc/bind/zones"
+	BINDZonesDir = "/var/lib/bind/zones" // named-writable: zones are dynamic (DNS-01)
 )
 
 // UserHome returns the home directory for a client user.

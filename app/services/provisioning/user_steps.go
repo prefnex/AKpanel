@@ -191,7 +191,6 @@ func (s *CreateLinuxUserStep) Execute(ctx context.Context, plan *UserProvisionPl
 		cmd := exec.Command("chpasswd")
 		cmd.Stdin = strings.NewReader(fmt.Sprintf("%s:%s\n", plan.Username, plan.Password))
 		_ = cmd.Run()
-		_ = services.GetRedisService().ProvisionUser(plan.Username, plan.Password)
 		services.PersistAccountMySQLPassword(plan.Username, plan.Password)
 	}
 
@@ -317,13 +316,8 @@ func (s *CreateDBUsersStep) Execute(ctx context.Context, plan *UserProvisionPlan
 				dbName := plan.Username + "_db"
 				_ = services.ExecMySQL(fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4;", dbName))
 			}
-		case "postgresql":
-			if err := dbengines.ProvisionPostgreSQLUser(plan.Username, plan.Password); err != nil {
-				progressLog(plan, s.Name(), 40, fmt.Sprintf("PostgreSQL user warning: %v", err))
-			} else {
-				s.pgDone = true
-				progressLog(plan, s.Name(), 40, "PostgreSQL user provisioned")
-			}
+			// PostgreSQL and MongoDB databases are created by the account itself (its panel),
+			// isolated per account; nothing is pre-created here.
 		}
 	}
 	return nil

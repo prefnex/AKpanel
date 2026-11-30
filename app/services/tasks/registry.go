@@ -127,14 +127,20 @@ func (r *Registry) UpdateProgress(id, step string, progress int, logLine string)
 	if logLine != "" {
 		logs = append(logs, logLine)
 	}
+	if len(logs) > 500 {
+		logs = logs[len(logs)-500:]
+	}
 	logsBytes, _ := json.Marshal(logs)
 
-	_, err := facades.Orm().Query().Model(&models.ProvisionTask{}).Where("id = ?", id).Update(map[string]any{
-		"current_step": step,
-		"progress":     progress,
-		"logs_json":    string(logsBytes),
-		"updated_at":   time.Now(),
-	})
+	// An empty step or a negative progress keeps the current value (log-only update).
+	fields := map[string]any{"logs_json": string(logsBytes), "updated_at": time.Now()}
+	if step != "" {
+		fields["current_step"] = step
+	}
+	if progress >= 0 {
+		fields["progress"] = progress
+	}
+	_, err := facades.Orm().Query().Model(&models.ProvisionTask{}).Where("id = ?", id).Update(fields)
 	return err
 }
 

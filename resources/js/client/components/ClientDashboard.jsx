@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import { motion } from 'motion/react';
 import {
-  ArchiveRestore, ArrowUpRight, Clock, Code2, Database, ExternalLink, FolderTree, Globe, HardDrive, Mail, Network,
+  ArrowUpRight, Database, ExternalLink, FolderTree, Globe, HardDrive, Mail,
   Server, ShieldCheck, Activity, Cpu,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -12,18 +12,12 @@ import StatCard from '@/components/app/StatCard';
 import { api } from '@/lib/api';
 import { staggerContainer, staggerItem } from '@/lib/motion';
 import { DetailRow, UsageBar, openPhpMyAdmin } from './clientUI';
+import { clientNav } from '../../config/clientNav';
 
-const TOOLS = [
-  { title: 'Domains', desc: 'Sites, document roots and PHP per site', icon: Globe, to: '/websites' },
-  { title: 'File manager', desc: 'Browse, edit and upload files', icon: FolderTree, href: '/filemanager/standalone' },
-  { title: 'Databases', desc: 'MySQL databases and users', icon: Database, to: '/databases' },
-  { title: 'Email', desc: 'Mailboxes and webmail', icon: Mail, to: '/emails' },
-  { title: 'DNS records', desc: 'A, CNAME, MX and TXT records', icon: Network, to: '/dns' },
-  { title: 'FTP', desc: 'Accounts and connection details', icon: Server, to: '/ftp' },
-  { title: 'Cron jobs', desc: 'Scheduled commands', icon: Clock, to: '/cron' },
-  { title: 'PHP settings', desc: 'Version and limits', icon: Code2, to: '/php' },
-  { title: 'Backups', desc: 'Download, restore and schedule', icon: ArchiveRestore, to: '/backups' },
-];
+// The tool grid is the navigation itself, grouped like the sidebar, so new pages show up here.
+const TOOL_GROUPS = clientNav
+  .map((g) => ({ label: g.label === 'Overview' ? 'Start' : g.label, items: g.items.filter((i) => i.url !== '/').map((i) => ({ title: i.title, icon: i.icon, ...(i.newTab ? { href: i.url } : { to: i.url }) })) }))
+  .filter((g) => g.items.length);
 
 function ToolTile({ tool }) {
   const Icon = tool.icon;
@@ -34,7 +28,7 @@ function ToolTile({ tool }) {
       </div>
       <div className="min-w-0 flex-1">
         <p className="flex items-center gap-1 text-sm font-medium">{tool.title}{tool.href && <ExternalLink className="h-3 w-3 text-muted-foreground" />}</p>
-        <p className="truncate text-xs text-muted-foreground">{tool.desc}</p>
+        {tool.desc && <p className="truncate text-xs text-muted-foreground">{tool.desc}</p>}
       </div>
       <ArrowUpRight className="h-4 w-4 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
     </>
@@ -85,10 +79,15 @@ export default function ClientDashboard({ stats }) {
             <CardTitle className="text-base">Tools</CardTitle>
             <CardDescription>Everything for your sites, mail and data.</CardDescription>
           </CardHeader>
-          <CardContent>
-            <motion.div variants={staggerContainer(0.03)} initial="initial" animate="animate" className="grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">
-              {TOOLS.map((t) => <ToolTile key={t.title} tool={t} />)}
-            </motion.div>
+          <CardContent className="space-y-5">
+            {TOOL_GROUPS.map((g) => (
+              <section key={g.label} className="space-y-2">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{g.label}</p>
+                <motion.div variants={staggerContainer(0.02)} initial="initial" animate="animate" className="grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">
+                  {g.items.map((t) => <ToolTile key={t.title} tool={t} />)}
+                </motion.div>
+              </section>
+            ))}
           </CardContent>
         </Card>
 

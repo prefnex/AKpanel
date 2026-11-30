@@ -1,6 +1,7 @@
 import {
   LayoutDashboard, Users, Package, Globe, Network, Mail, Server, ShieldCheck, Code2,
   Database, FolderTree, SquareTerminal, Flame, Settings, LayoutTemplate, GitBranch, ArchiveRestore,
+  Boxes, ShieldHalf, KeyRound, ScanSearch, Wrench,
 } from 'lucide-react';
 
 // Single source of truth for admin navigation: sidebar, breadcrumbs and ⌘K palette.
@@ -87,15 +88,26 @@ export const adminNav = [
           { title: 'Redis', url: '/databases/redis' },
         ],
       },
+      { title: 'Databases & runtimes', url: '/runtimes', icon: Boxes },
+    ],
+  },
+  {
+    label: 'Security',
+    items: [
+      { title: 'Security center', url: '/security', icon: ShieldHalf },
+      { title: 'Panel access', url: '/security/access', icon: KeyRound },
+      { title: 'Firewall', url: '/security/firewall', icon: Flame },
+      { title: 'SSH', url: '/security/ssh', icon: SquareTerminal },
+      { title: 'Malware scanner', url: '/security/malware', icon: ScanSearch },
     ],
   },
   {
     label: 'Server',
     items: [
+      { title: 'Updates & maintenance', url: '/maintenance', icon: Wrench },
       { title: 'Backups', url: '/backups', icon: ArchiveRestore },
       { title: 'File manager', url: '/filemanager/standalone', icon: FolderTree, newTab: true },
       { title: 'Terminal', url: '/terminal', icon: SquareTerminal },
-      { title: 'Firewall', url: '/firewall', icon: Flame },
       { title: 'IP addresses', url: '/ips', icon: Network },
       { title: 'Server settings', url: '/settings/server', icon: Settings },
     ],

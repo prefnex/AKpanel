@@ -21,6 +21,7 @@ func NewAuthController() *AuthController {
 type LoginRequest struct {
 	Username string `json:"username" form:"username"`
 	Password string `json:"password" form:"password"`
+	OTP      string `json:"otp" form:"otp"`
 }
 
 type ChangePasswordRequest struct {
@@ -44,17 +45,33 @@ func (c *AuthController) Login(ctx goravelhttp.Context) goravelhttp.Response {
 		return tooManyAttempts(ctx, wait)
 	}
 
-	token, err := c.authService.Authenticate(req.Username, req.Password)
-	if err != nil {
+	ua := ctx.Request().Header("User-Agent", "")
+	if !c.authService.CheckRootPassword(req.Username, req.Password) {
 		limiter.Fail("admin", ip, req.Username)
+		services.RecordLogin(services.LoginEvent{Scope: "admin", User: req.Username, IP: ip, UserAgent: ua, Reason: "wrong password"})
 		return ctx.Response().Status(401).Json(goravelhttp.Json{
 			"status":  false,
 			"message": "Invalid root credentials",
 		})
 	}
+	if services.TOTPEnabled("root") {
+		if strings.TrimSpace(req.OTP) == "" {
+			return ctx.Response().Status(401).Json(goravelhttp.Json{"status": false, "two_factor_required": true, "message": "Enter the code from your authenticator app"})
+		}
+		if !services.VerifySecondFactor("root", req.OTP) {
+			limiter.Fail("admin", ip, req.Username)
+			services.RecordLogin(services.LoginEvent{Scope: "admin", User: "root", IP: ip, UserAgent: ua, Reason: "wrong two-factor code"})
+			return ctx.Response().Status(401).Json(goravelhttp.Json{"status": false, "two_factor_required": true, "message": "The code is not valid"})
+		}
+	}
 	limiter.Success("admin", ip, req.Username)
+	token, ttl, err := c.authService.IssueSession("root", "root_admin", services.TokenScopeAdmin, ip, ua)
+	if err != nil {
+		return ctx.Response().Status(500).Json(goravelhttp.Json{"status": false, "message": "Failed to create a session"})
+	}
+	services.RecordLogin(services.LoginEvent{Scope: "admin", User: "root", IP: ip, UserAgent: ua, OK: true})
 
-	setSessionCookie(ctx, "ak_session", token, services.AdminTokenTTL)
+	setSessionCookie(ctx, "ak_session", token, ttl)
 
 	return ctx.Response().Status(200).Json(goravelhttp.Json{
 		"status": true,
@@ -126,8 +143,8 @@ func (c *AuthController) ChangePassword(ctx goravelhttp.Context) goravelhttp.Res
 	}
 
 	// All existing sessions were invalidated; hand this browser a fresh one.
-	if token, err := c.authService.IssueToken("root", "root_admin", services.TokenScopeAdmin, services.AdminTokenTTL); err == nil {
-		setSessionCookie(ctx, "ak_session", token, services.AdminTokenTTL)
+	if token, ttl, err := c.authService.IssueSession("root", "root_admin", services.TokenScopeAdmin, requestIP(ctx), ctx.Request().Header("User-Agent", "")); err == nil {
+		setSessionCookie(ctx, "ak_session", token, ttl)
 		return ctx.Response().Status(200).Json(goravelhttp.Json{
 			"status":  true,
 			"token":   token,

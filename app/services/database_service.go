@@ -84,7 +84,7 @@ func NewDatabaseService() *DatabaseService {
 		tasks:      make(map[string]*InstallTask),
 	}
 	s.initMetaDB()
-	s.ensureAdminerInstalled()
+	_ = os.Remove("/var/www/default/adminer.php") // left by releases that downloaded it unchecked
 	s.EnsurePhpMyAdminDaemon()
 	return s
 }
@@ -184,7 +184,9 @@ func (d *DatabaseService) CreatePmaSsoSession(username, password string) (string
 		return "/phpmyadmin/signon.php", nil
 	}
 	dir := "/var/lib/akpanel/pma-sso"
-	_ = os.MkdirAll(dir, 0750)
+	// www-data must be able to delete a token once used, or it stays valid until expiry.
+	_ = os.MkdirAll(dir, 0770)
+	_ = os.Chmod(dir, 0770)
 	_ = exec.Command("chown", "root:www-data", dir).Run()
 	token := randomAlnum(32)
 	rec := map[string]any{"user": user, "pass": pass, "expires": time.Now().Add(2 * time.Minute).Unix()}
@@ -258,7 +260,8 @@ func (d *DatabaseService) EnsurePhpMyAdminSetup() {
 		sessDir := "/var/lib/phpmyadmin/sessions"
 		_ = os.MkdirAll(sessDir, 0770)
 		_ = exec.Command("chown", "www-data:www-data", sessDir).Run()
-		_ = os.MkdirAll("/var/lib/akpanel/pma-sso", 0750)
+		_ = os.MkdirAll("/var/lib/akpanel/pma-sso", 0770)
+		_ = os.Chmod("/var/lib/akpanel/pma-sso", 0770)
 		_ = exec.Command("chown", "root:www-data", "/var/lib/akpanel/pma-sso").Run()
 		_ = os.Chmod(sessDir, 0770)
 
@@ -411,17 +414,6 @@ func (d *DatabaseService) seedDefaultUser(db *sql.DB, username, engine, host str
 	id := fmt.Sprintf("%s_%s_%s", engine, username, host)
 	_, _ = db.Exec("INSERT OR REPLACE INTO database_users (id, username, engine, host, databases_json, privilege) VALUES (?, ?, ?, ?, ?, ?)",
 		id, username, engine, host, string(dbsJson), privilege)
-}
-
-// ensureAdminerInstalled downloads lightweight universal web DB manager (Adminer)
-func (d *DatabaseService) ensureAdminerInstalled() {
-	targetDir := "/var/www/default"
-	_ = os.MkdirAll(targetDir, 0755)
-	adminerPath := filepath.Join(targetDir, "adminer.php")
-	if _, err := os.Stat(adminerPath); os.IsNotExist(err) {
-		cmd := exec.Command("wget", "-q", "-O", adminerPath, "https://github.com/vrana/adminer/releases/download/v4.8.1/adminer-4.8.1.php")
-		_ = cmd.Run()
-	}
 }
 
 // GetEnginesOverview returns status & telemetry for all 4 database engines
@@ -837,7 +829,7 @@ func (d *DatabaseService) CreateDatabase(name, engine, collation, username, pass
 		_ = ExecMySQL(sqlStmt)
 
 	case "postgres":
-		_ = exec.Command("su", "-", "postgres", "-c", fmt.Sprintf("createdb %s", safeName)).Run()
+		_ = exec.Command("runuser", "-u", "postgres", "--", "createdb", "--", safeName).Run()
 	case "redis":
 		aclUser := username
 		if aclUser == "" {
@@ -866,7 +858,9 @@ func (d *DatabaseService) DeleteDatabase(id string) error {
 	case "mysql":
 		_ = ExecMySQL(fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;", name))
 	case "postgres":
-		_ = exec.Command("su", "-", "postgres", "-c", fmt.Sprintf("dropdb %s", name)).Run()
+		if IsValidMySQLIdent(name) {
+			_ = exec.Command("runuser", "-u", "postgres", "--", "dropdb", "--if-exists", "--", name).Run()
+		}
 	case "redis":
 		_ = GetRedisService().DeleteUser(name)
 	}

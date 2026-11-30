@@ -65,7 +65,9 @@ func (c *UsersController) Index(ctx goravelhttp.Context) goravelhttp.Response {
 	list := c.userAccountService.ListUsers()
 	out := make([]userWithHealth, 0, len(list))
 	for _, u := range list {
-		out = append(out, userWithHealth{UserAccount: u, Issues: services.AccountIssues(u)})
+		issues := services.AccountIssues(u)
+		u.PasswordHash, u.Password = "", "" // never sent to the browser
+		out = append(out, userWithHealth{UserAccount: u, Issues: issues})
 	}
 	return ctx.Response().Status(200).Json(goravelhttp.Json{
 		"status": "success",
@@ -408,5 +410,8 @@ func (c *UsersController) Recheck(ctx goravelhttp.Context) goravelhttp.Response 
 	}
 	services.RemeasureAccount(username)
 	u, _ := c.userAccountService.GetUser(username)
+	if u != nil {
+		u.PasswordHash, u.Password = "", ""
+	}
 	return ctx.Response().Success().Json(goravelhttp.Json{"status": "success", "message": "Usage measured", "data": u})
 }

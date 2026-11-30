@@ -17,6 +17,9 @@ export default function AuthScreen({ title, subtitle, icon: Icon, usernameLabel 
   const [show, setShow] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  // Two-factor step: the server asked for the code from the authenticator app.
+  const [needOTP, setNeedOTP] = useState(false);
+  const [otp, setOTP] = useState('');
 
   const submit = async (e) => {
     e.preventDefault();
@@ -27,9 +30,15 @@ export default function AuthScreen({ title, subtitle, icon: Icon, usernameLabel 
     setLoading(true);
     setError('');
     try {
-      await onSubmit({ username: username.trim(), password });
+      await onSubmit({ username: username.trim(), password, otp: needOTP ? otp.trim() : '' });
     } catch (err) {
-      setError(err.message || 'Sign-in failed.');
+      if (err.body?.two_factor_required) {
+        setError(needOTP ? (err.message || 'The code is not valid.') : '');
+        setNeedOTP(true);
+        setOTP('');
+      } else {
+        setError(err.message || 'Sign-in failed.');
+      }
     } finally {
       setLoading(false);
     }
@@ -75,6 +84,14 @@ export default function AuthScreen({ title, subtitle, icon: Icon, usernameLabel 
                   </button>
                 </div>
               </div>
+              {needOTP && (
+                <div className="space-y-2">
+                  <Label htmlFor="otp">Authentication code</Label>
+                  <Input id="otp" autoComplete="one-time-code" inputMode="text" autoFocus value={otp} placeholder="123456"
+                    onChange={(e) => setOTP(e.target.value)} className="font-mono tracking-widest" />
+                  <p className="text-xs text-muted-foreground">From your authenticator app, or one of your recovery codes.</p>
+                </div>
+              )}
               <motion.p
                 initial={false}
                 animate={error ? { opacity: 1, height: 'auto', x: [0, -6, 6, -3, 3, 0] } : { opacity: 0, height: 0 }}
@@ -86,7 +103,7 @@ export default function AuthScreen({ title, subtitle, icon: Icon, usernameLabel 
               </motion.p>
               <Button type="submit" className="w-full" disabled={loading}>
                 {loading && <Loader2 className="animate-spin" />}
-                Sign in
+                {needOTP ? 'Verify' : 'Sign in'}
               </Button>
             </div>
             {footer}

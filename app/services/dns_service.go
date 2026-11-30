@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"goravel/app/paths"
 )
 
 type DNSRecord struct {
@@ -142,14 +144,13 @@ func NewDNSService() *DNSService {
 	dnsOnce.Do(func() {
 		_ = os.MkdirAll("/etc/akpanel", 0755)
 		_ = os.MkdirAll("/etc/opendkim/keys", 0755)
-		_ = os.MkdirAll("/etc/bind/zones", 0755)
 		s := &DNSService{
 			filePath:      "/etc/akpanel/dns_zones.json",
 			settingsPath:  "/etc/akpanel/dns_settings.json",
 			bindOptPath:   "/etc/akpanel/bind_options.json",
 			templatesPath: "/etc/akpanel/dns_templates.json",
 			clusterPath:   "/etc/akpanel/dns_cluster.json",
-			bindZonesDir:  "/etc/bind/zones",
+			bindZonesDir:  paths.BINDZonesDir,
 		}
 		s.initDefaultSettings()
 		s.initDefaultBindOptions()
@@ -1328,7 +1329,7 @@ func (s *DNSService) initDefaultZones() {
 	if _, err := os.Stat(s.filePath); os.IsNotExist(err) {
 		hostname := s.GetSystemHostname()
 		serverIP := s.GetSystemIP()
-		
+
 		rootZone := s.generateDefaultZone(hostname, serverIP, "root", s.PanelUsesTrustedCA())
 		defaults := []DNSZone{rootZone}
 
@@ -2013,10 +2014,17 @@ func (s *DNSService) DeleteZone(domain string) error {
 
 	_ = s.writeZones(updated)
 
+	// Drop the stanza first: a stanza left behind points named at a file that is gone.
+	if b, err := os.ReadFile(namedLocalConf); err == nil {
+		if conf, changed := removeBindZoneBlock(string(b), domain); changed {
+			_ = os.WriteFile(namedLocalConf, []byte(conf), 0644)
+		}
+	}
+	_ = rndc("reconfig")
 	zoneFilePath := filepath.Join(s.bindZonesDir, fmt.Sprintf("db.%s", domain))
 	_ = os.Remove(zoneFilePath)
-
-	_ = exec.Command("rndc", "reload").Run()
+	_ = os.Remove(zoneFilePath + ".jnl")
+	_ = os.Remove(filepath.Join(legacyBINDZonesDir, "db."+domain))
 	return nil
 }
 
@@ -2179,7 +2187,9 @@ func (s *DNSService) ImportZoneFile(domain, rawContent string) (*DNSZone, error)
 	return nil, fmt.Errorf("zone not found")
 }
 
-// syncBindZone writes zone file to /etc/bind/zones/db.<domain> and reloads BIND 9
+// syncBindZone writes the zone file to /var/lib/bind/zones/db.<domain> and loads it.
+// The zone is dynamic (see dns_bind_conf.go): `rndc freeze` folds pending updates into
+// the file and stops new ones while it is rewritten, `rndc thaw` loads it again.
 func (s *DNSService) syncBindZone(zone *DNSZone) error {
 	if zone == nil || zone.Domain == "" {
 		return nil
@@ -2188,44 +2198,61 @@ func (s *DNSService) syncBindZone(zone *DNSZone) error {
 	settings := s.readSettingsUnsafe()
 	rawZone := s.exportZoneFileDirect(zone, settings)
 
-	_ = os.MkdirAll(s.bindZonesDir, 0755)
+	ensureBindZonesDir()
 	zoneFilePath := filepath.Join(s.bindZonesDir, fmt.Sprintf("db.%s", zone.Domain))
-	if err := os.WriteFile(zoneFilePath, []byte(rawZone), 0644); err != nil {
+
+	// Validate before touching the live file.
+	tmp := zoneFilePath + ".akpanel-new"
+	if err := os.WriteFile(tmp, []byte(rawZone), 0644); err != nil {
 		return err
 	}
-
-	namedLocalPath := "/etc/bind/named.conf.local"
-	zoneBlock := fmt.Sprintf(`zone "%s" {
-    type master;
-    file "%s";
-    allow-transfer { none; };
-    allow-update { key "akpanel-acme"; };
-    allow-query { any; };
-};
-`, zone.Domain, zoneFilePath)
-
-	if localContent, err := os.ReadFile(namedLocalPath); err == nil {
-		if !strings.Contains(string(localContent), fmt.Sprintf(`zone "%s"`, zone.Domain)) {
-			newContent := string(localContent) + "\n" + zoneBlock
-			_ = os.WriteFile(namedLocalPath, []byte(newContent), 0644)
-		}
-	} else {
-		_ = os.WriteFile(namedLocalPath, []byte(zoneBlock), 0644)
-	}
-
-	NewACMEService().EnsureBindACMETSIG()
-
+	defer os.Remove(tmp)
 	if _, err := exec.LookPath("named-checkzone"); err == nil {
-		cmdCheck := exec.Command("named-checkzone", zone.Domain, zoneFilePath)
-		if out, err := cmdCheck.CombinedOutput(); err != nil {
+		if out, err := exec.Command("named-checkzone", zone.Domain, tmp).CombinedOutput(); err != nil {
 			return fmt.Errorf("BIND syntax error in zone %s: %s", zone.Domain, string(out))
 		}
 	}
 
-	_ = exec.Command("rndc", "reload", zone.Domain).Run()
-	_ = exec.Command("service", "bind9", "reload").Run()
-	_ = exec.Command("service", "named", "reload").Run()
+	frozen := rndc("freeze", zone.Domain) == nil // fails when the zone is not loaded yet
+	// Secondaries only pull a higher serial, and dynamic updates raise the live one, so
+	// the new file must go past whatever is loaded (the flushed file holds it now).
+	if live, ok := zoneFileSerial(zone.Domain, zoneFilePath); ok {
+		if cur, _ := strconv.ParseUint(zone.Serial, 10, 32); cur <= live {
+			bumped := *zone
+			bumped.Serial = strconv.FormatUint(live+1, 10)
+			_ = os.WriteFile(tmp, []byte(s.exportZoneFileDirect(&bumped, settings)), 0644)
+		}
+	}
+	writeErr := os.Rename(tmp, zoneFilePath)
+	if writeErr == nil {
+		_ = os.Remove(zoneFilePath + ".jnl") // folded into the file by freeze, or stale
+	}
+	if frozen {
+		if err := rndc("thaw", zone.Domain); err != nil && writeErr == nil {
+			writeErr = err
+		}
+	}
+	if writeErr != nil {
+		return writeErr
+	}
 
+	localContent, _ := os.ReadFile(namedLocalConf)
+	if conf, changed := upsertBindZoneBlock(string(localContent), zone.Domain, zoneFilePath); changed {
+		NewACMEService().EnsureBindACMETSIG() // the stanza references its key
+		if err := os.WriteFile(namedLocalConf, []byte(conf), 0644); err != nil {
+			return err
+		}
+		if out, err := exec.Command("named-checkconf").CombinedOutput(); err != nil {
+			_ = os.WriteFile(namedLocalConf, localContent, 0644)
+			return fmt.Errorf("BIND configuration rejected for %s: %s", zone.Domain, strings.TrimSpace(string(out)))
+		}
+		_ = rndc("reconfig") // loads a new zone
+	} else if !frozen {
+		// Loaded but not dynamic yet, or not loaded at all: either way load it now.
+		if rndc("reload", zone.Domain) != nil {
+			_ = rndc("reconfig")
+		}
+	}
 	return nil
 }
 

@@ -164,7 +164,16 @@ func (c *ClientService) resolveJailPath(username, reqPath string) (string, error
 	if err != nil || strings.HasPrefix(rel, "..") {
 		return "", fmt.Errorf("access denied: path outside user home jail is strictly forbidden")
 	}
-	if resolved, err := filepath.EvalSymlinks(fullPath); err == nil {
+	// The path may not exist yet: check the deepest part that does, so a symlinked parent
+	// ("link/newdir" with link → /etc) cannot lead out either.
+	existing := fullPath
+	for {
+		if _, err := os.Lstat(existing); err == nil || existing == baseHome || existing == "/" {
+			break
+		}
+		existing = filepath.Dir(existing)
+	}
+	if resolved, err := filepath.EvalSymlinks(existing); err == nil {
 		base := baseHome
 		if b, err := filepath.EvalSymlinks(baseHome); err == nil {
 			base = b
@@ -196,8 +205,7 @@ func (c *ClientService) GetDashboardStats(username string) (*ClientDashboardStat
 		userHome = paths.UserHome(username)
 	}
 
-	domains, _ := c.GetWebsites(username)
-	domainsCount := len(domains)
+	domainsCount := c.accountDomainCount(username)
 	if domainsCount == 0 && user.MainDomain != "" {
 		domainsCount = 1
 	}
@@ -486,19 +494,7 @@ func (c *ClientService) CreateWebsite(username, domain, phpVersion string) error
 
 // DeleteWebsite removes a client website
 func (c *ClientService) DeleteWebsite(username, domain string) error {
-	userSites, _ := c.GetWebsites(username)
-	owned := false
-	for _, s := range userSites {
-		if s.Domain == domain {
-			owned = true
-			break
-		}
-	}
-	if !owned {
-		return fmt.Errorf("domain '%s' does not belong to your account", domain)
-	}
-
-	return c.nginxService.DeleteWebsite(domain)
+	return c.RemoveClientDomain(username, domain, false)
 }
 
 // SetWebsiteDocroot updates the document root for a client-owned domain and reloads the vhost.
@@ -512,16 +508,8 @@ func (c *ClientService) SetWebsiteDocroot(username, domain, docroot string) erro
 		return fmt.Errorf("domain and document_root are required")
 	}
 
-	userSites, _ := c.GetWebsites(username)
-	owned := false
-	for _, s := range userSites {
-		if s.Domain == domain {
-			owned = true
-			break
-		}
-	}
-	if !owned {
-		return fmt.Errorf("domain '%s' does not belong to your account", domain)
+	if _, err := ownedSite(username, domain); err != nil {
+		return err
 	}
 
 	home := paths.UserHome(username)
@@ -1206,11 +1194,7 @@ func (c *ClientService) GetPhpMyAdminSSO(username string) (map[string]any, error
 // =========================================================================
 
 func (c *ClientService) GetEmails(username string) ([]ClientEmailAccount, error) {
-	userSites, _ := c.GetWebsites(username)
-	domainsMap := make(map[string]bool)
-	for _, s := range userSites {
-		domainsMap[s.Domain] = true
-	}
+	domainsMap := c.accountDomainSet(username)
 
 	var results []ClientEmailAccount
 	if bytes, err := os.ReadFile("/etc/akpanel/emails.json"); err == nil {
@@ -1253,15 +1237,7 @@ func (c *ClientService) CreateEmail(username, emailAddr, password string, quotaM
 		}
 	}
 
-	userSites, _ := c.GetWebsites(username)
-	owned := false
-	for _, s := range userSites {
-		if s.Domain == domain {
-			owned = true
-			break
-		}
-	}
-	if !owned {
+	if !c.accountDomainSet(username)[strings.ToLower(domain)] {
 		return fmt.Errorf("domain '%s' does not belong to your account", domain)
 	}
 
@@ -1276,7 +1252,12 @@ func (c *ClientService) DeleteEmail(username, emailAddr string) error {
 	if !owned {
 		return fmt.Errorf("mailbox does not belong to your account")
 	}
-	return NewEmailService().DeleteAccount(emailAddr)
+	if err := NewEmailService().DeleteAccount(emailAddr); err != nil {
+		return err
+	}
+	_ = NewMailSieveService().Delete(emailAddr)
+	DeleteMailboxRules(emailAddr)
+	return nil
 }
 
 func (c *ClientService) ChangeEmailPassword(username, emailAddr, password string) error {

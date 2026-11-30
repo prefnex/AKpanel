@@ -186,6 +186,25 @@ func RepairOnBoot() {
 			}
 			StartAccountEnforcer()
 		}},
+		// Zone journals in /var/lib/bind, so DNS-01 (wildcard certificates) can update zones.
+		{"bind zone stanzas", func() {
+			if n, err := NewDNSService().RepairBindStanzas(); err != nil {
+				log.Printf("⚠️ [AKpanel] boot repair: bind zone stanzas: %v", err)
+			} else if n > 0 {
+				log.Printf("[AKpanel] boot repair: %d BIND zone stanza(s) updated", n)
+			}
+		}},
+		// Panel files are root-only; Redis never runs without authentication.
+		{"panel file permissions", func() { HardenPanelFiles(); StartPermissionGuard(); InstallSecurityResetTool() }},
+		{"malware scan schedule", StartMalwareSchedule},
+		{"redis hardening", func() {
+			if redisServerBin() != "" {
+				_ = GetRedisService().EnsureHardened()
+				RefreshAccountRedis()
+			}
+		}},
+		// cpanel./webmail./… of a site whose certificate left them out get their own.
+		{"service subdomain certificates", StartServiceCertWatcher},
 	}
 
 	for _, step := range steps {

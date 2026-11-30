@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -68,12 +69,46 @@ func (r *RedisService) EnsureHardened() error {
 		changed = true
 	}
 
+	// The default user must be off and the admin present in the ACL file in any case.
+	if !strings.Contains(body, "user default off") {
+		body = "user default off\n" + stripDefaultAndAdmin(body)
+		if !strings.Contains(body, "user "+redisAdminUser+" ") {
+			body = fmt.Sprintf("user %s on #%s ~* &* +@all\n", redisAdminUser, hash) + body
+		}
+		_ = os.WriteFile(redisACLFile, []byte(strings.TrimSpace(body)+"\n"), 0640)
+		_ = exec.Command("chown", "redis:redis", redisACLFile).Run()
+		changed = true
+	}
+
 	confChanged, _ := patchRedisConf()
 	if changed || confChanged {
 		_ = exec.Command("systemctl", "restart", "redis-server").Run()
 		_ = exec.Command("systemctl", "restart", "redis").Run()
+		time.Sleep(time.Second)
 	}
+	r.tightenTenantUsers()
 	return nil
+}
+
+// tightenTenantUsers re-applies tenantRedisRules to the ACL users the panel created.
+func (r *RedisService) tightenTenantUsers() {
+	out, err := r.adminCLI("ACL", "LIST").Output()
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 || f[0] != "user" || f[1] == "default" || f[1] == redisAdminUser {
+			continue
+		}
+		user := f[1]
+		if !strings.Contains(line, "~"+user+":*") {
+			continue // not a panel-made tenant user
+		}
+		args := append([]string{"ACL", "SETUSER", user, "resetchannels", "&" + user + ":*", "nocommands"}, tenantRedisRules...)
+		_ = r.adminCLI(args...).Run()
+	}
+	_ = r.adminCLI("ACL", "SAVE").Run()
 }
 
 func stripDefaultAndAdmin(acl string) string {
@@ -88,6 +123,16 @@ func stripDefaultAndAdmin(acl string) string {
 	return strings.Join(out, "\n")
 }
 
+// activeDirective reports whether conf has an uncommented "key value" line.
+func activeDirective(conf, key, value string) bool {
+	re := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(key) + `\s+` + regexp.QuoteMeta(value) + `\s*$`)
+	return re.MatchString(conf)
+}
+
+// patchRedisConf makes redis.conf load the ACL file and listen on loopback only. Stock
+// Ubuntu configs mention "aclfile /etc/redis/users.acl" in a comment, so only an active
+// line counts; before this check matched the comment, the ACL file was never loaded and
+// the default user stayed open without a password.
 func patchRedisConf() (bool, error) {
 	b, err := os.ReadFile(redisConfFile)
 	if err != nil {
@@ -96,18 +141,20 @@ protected-mode yes
 port 6379
 aclfile /etc/redis/users.acl
 supervised systemd
+enable-debug-command no
+enable-module-command no
 `
 		return true, os.WriteFile(redisConfFile, []byte(conf), 0640)
 	}
 	s := string(b)
-	if strings.Contains(s, "aclfile /etc/redis/users.acl") && strings.Contains(s, "bind 127.0.0.1") {
+	if activeDirective(s, "aclfile", redisACLFile) && activeDirective(s, "bind", "127.0.0.1 -::1") &&
+		activeDirective(s, "enable-debug-command", "no") && activeDirective(s, "enable-module-command", "no") {
 		return false, nil
 	}
-	s = commentRedisDirective(s, "bind")
-	s = commentRedisDirective(s, "protected-mode")
-	s = commentRedisDirective(s, "aclfile")
-	s = commentRedisDirective(s, "requirepass")
-	s += "\n# AKpanel Redis isolation\nbind 127.0.0.1 -::1\nprotected-mode yes\naclfile /etc/redis/users.acl\n"
+	for _, k := range []string{"bind", "protected-mode", "aclfile", "requirepass", "enable-debug-command", "enable-module-command"} {
+		s = commentRedisDirective(s, k)
+	}
+	s += "\n# AKpanel Redis isolation\nbind 127.0.0.1 -::1\nprotected-mode yes\naclfile /etc/redis/users.acl\nenable-debug-command no\nenable-module-command no\n"
 	return true, os.WriteFile(redisConfFile, []byte(s), 0640)
 }
 
@@ -155,6 +202,16 @@ func sanitizeRedisACLUser(name string) string {
 	return name
 }
 
+// tenantRedisRules: data commands on the user's own keys only. Besides the dangerous and
+// admin categories, everything that reveals or touches the whole keyspace is denied
+// (SCAN, RANDOMKEY, DBSIZE and INFO list other users' keys or counts; scripts and
+// functions are global). Accounts that need full Redis get their own instance.
+var tenantRedisRules = []string{
+	"+@all", "-@dangerous", "-@admin", "-@scripting",
+	"-scan", "-randomkey", "-dbsize", "-info", "-keys", "-swapdb", "-move", "-copy",
+	"-pubsub", "-object|freq", "+ping",
+}
+
 // ProvisionUser creates a jailed Redis ACL account: own key prefix, DB 0 only, no admin commands.
 func (r *RedisService) ProvisionUser(username, password string) error {
 	user := sanitizeRedisACLUser(username)
@@ -165,8 +222,7 @@ func (r *RedisService) ProvisionUser(username, password string) error {
 	hash := redisSHA256(password)
 	pattern := "~" + user + ":*"
 	channel := "&" + user + ":*"
-	if err := r.tryAdmin("ACL", "SETUSER", user, "reset", "on", "#"+hash,
-		pattern, channel, "+@all", "-@dangerous", "-@admin", "+info", "+ping", "+select|0"); err != nil {
+	if err := r.tryAdmin(append([]string{"ACL", "SETUSER", user, "reset", "on", "#" + hash, pattern, channel}, tenantRedisRules...)...); err != nil {
 		return err
 	}
 	_ = r.tryAdmin("ACL", "SAVE")

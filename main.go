@@ -11,11 +11,12 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"sync"
 	"strings"
+	"sync"
 	"time"
 
 	"goravel/app/facades"
+	"goravel/app/http/wsterm"
 	"goravel/app/services"
 	"goravel/bootstrap"
 )
@@ -133,6 +134,23 @@ func (l *cmuxListener) Accept() (net.Conn, error) {
 	}
 }
 
+// peerClientIP is the caller's address. Our own nginx sends the real address in X-Real-IP
+// together with its secret; anyone else's header is ignored.
+func peerClientIP(r *nethttp.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	// Only our nginx (proved by its secret) may say who the client is; any other local
+	// process (a hosting account's script) is just 127.0.0.1.
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() && services.TrustedProxy(r.Header.Get(services.ProxyHeader)) {
+		if real := strings.TrimSpace(r.Header.Get("X-Real-IP")); net.ParseIP(real) != nil {
+			return real
+		}
+	}
+	return host
+}
+
 // setSecurityHeaders applies baseline browser hardening to every panel response.
 // The CSP itself is attached to the SPA shell (routes/spa.go) so proxied tools keep working.
 func setSecurityHeaders(w nethttp.ResponseWriter, r *nethttp.Request) {
@@ -162,12 +180,13 @@ func createPanelHandler(targetURL string, port string, scope string) nethttp.Han
 
 	proxy.Director = func(req *nethttp.Request) {
 		originalDirector(req)
-		// Overwrite (never append) client-identity headers so callers cannot spoof them.
-		if host, _, err := net.SplitHostPort(req.RemoteAddr); err == nil {
-			req.Header.Set("X-Real-IP", host)
-		} else {
-			req.Header.Del("X-Real-IP")
-		}
+		// Overwrite (never append) client-identity headers so callers cannot spoof them —
+		// except that our own nginx (a loopback peer) passes the real client address on.
+		req.Header.Set("X-Real-IP", peerClientIP(req))
+		// Proves to the internal port that this came through the front listener; the nginx
+		// secret is not passed on (it only vouches for X-Real-IP, checked above).
+		req.Header.Set(services.FrontHeader, services.FrontToken())
+		req.Header.Del(services.ProxyHeader)
 		req.Header.Set("X-Forwarded-Port", port)
 		req.Header.Set("X-Panel-Scope", scope)
 		if req.TLS != nil {
@@ -181,6 +200,18 @@ func createPanelHandler(targetURL string, port string, scope string) nethttp.Han
 
 	return nethttp.HandlerFunc(func(w nethttp.ResponseWriter, r *nethttp.Request) {
 		setSecurityHeaders(w, r)
+		// The admin panel can be limited to known addresses (Security → Panel access).
+		if scope == "admin" && !services.AdminIPAllowed(peerClientIP(r)) {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(nethttp.StatusForbidden)
+			_, _ = w.Write([]byte("403 Forbidden: this address may not reach the server panel.\nOn the server, run: akpanel-security-reset\n"))
+			return
+		}
+		// The web terminal is a long-lived WebSocket: served here, never through the framework.
+		if scope == "admin" && r.URL.Path == wsterm.Path {
+			wsterm.Serve(w, r, peerClientIP(r))
+			return
+		}
 		if r.TLS == nil && !allowPlainHTTP {
 			// Credentials must never cross the wire in clear text, including when the panel is
 			// reached by bare IP: the self-signed fallback certificate covers that case.
@@ -234,6 +265,14 @@ func startPanelListener(addr string, port string, scope string, targetURL string
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--security-reset" {
+		// Lockout recovery: turns off the admin IP allowlist and root two-factor sign-in.
+		if err := services.ResetAdminAccessSecurity(); err != nil {
+			log.Fatalf("security reset failed: %v", err)
+		}
+		log.Println("Admin IP allowlist and root two-factor sign-in are off.")
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--bootstrap-services" {
 		if err := services.BootstrapPanelServices(); err != nil {
 			log.Printf("⚠️ [AKpanel] bootstrap finished with errors: %v", err)
@@ -256,7 +295,9 @@ func main() {
 		// Wait for internal Goravel backend on 2088
 		for i := 0; i < 30; i++ {
 			time.Sleep(300 * time.Millisecond)
-			resp, err := nethttp.Get("http://127.0.0.1:2088/api/auth/me")
+			hreq, _ := nethttp.NewRequest("GET", "http://127.0.0.1:2088/api/auth/me", nil)
+			hreq.Header.Set(services.FrontHeader, services.FrontToken())
+			resp, err := nethttp.DefaultClient.Do(hreq)
 			if err == nil {
 				resp.Body.Close()
 				break

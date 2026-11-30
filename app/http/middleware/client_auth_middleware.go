@@ -54,7 +54,7 @@ func (m *ClientAuthMiddleware) Handle(ctx http.Context) {
 
 	// Client tokens are signed with the per-server secret and must carry the client scope,
 	// so neither a root token nor a forged token is accepted here.
-	claims, ok := m.authService.ValidateScoped(tokenString, services.TokenScopeClient)
+	claims, ok := m.authService.ValidateRequest(tokenString, services.TokenScopeClient, callerIP(ctx))
 	if !ok {
 		clientDeny(ctx, 401, "Unauthorized: Invalid or expired client session.")
 		return
@@ -67,6 +67,11 @@ func (m *ClientAuthMiddleware) Handle(ctx http.Context) {
 	username, _ := claims["username"].(string)
 	if username == "" || !services.IsValidAccountUsername(username) {
 		clientDeny(ctx, 401, "Unauthorized: User context not found in token.")
+		return
+	}
+
+	if !services.ClientIPAllowed(username, callerIP(ctx)) {
+		clientDeny(ctx, 403, "Forbidden: this account only accepts sign-ins from its allowed addresses.")
 		return
 	}
 

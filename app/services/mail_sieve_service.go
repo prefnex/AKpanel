@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -165,44 +163,10 @@ func (m *MailSieveService) writeLocked(list []Autoresponder) error {
 	return os.WriteFile(autoresponderStorePath, body, 0644)
 }
 
-// renderLocked writes (or clears) the mailbox Sieve script. Dovecot compiles it on the
-// next delivery, so no extra reload is needed.
+// renderLocked rewrites the mailbox script; the auto-reply is one part of it next to the
+// mailbox's filters and spam policy (mail_rules.go).
 func (m *MailSieveService) renderLocked(a Autoresponder) error {
-	parts := strings.Split(a.Email, "@")
-	if len(parts) != 2 {
-		return fmt.Errorf("invalid mailbox address")
-	}
-	home := filepath.Join("/var/vmail", parts[1], parts[0])
-	script := filepath.Join(home, ".dovecot.sieve")
-
-	// Disabling must also work for a mailbox that was just deleted, so it never touches
-	// the mailbox directory.
-	if !a.Enabled {
-		_ = os.Remove(script)
-		_ = os.Remove(script + "c")
-		return nil
-	}
-	if _, err := os.Stat(home); err != nil {
-		return fmt.Errorf("mailbox directory %s is missing", home)
-	}
-
-	var b strings.Builder
-	b.WriteString("# Managed by AKpanel — edits are overwritten.\n")
-	b.WriteString("require [\"vacation\"];\n\n")
-	b.WriteString("vacation\n")
-	fmt.Fprintf(&b, "  :days %d\n", a.IntervalDS)
-	fmt.Fprintf(&b, "  :subject %s\n", sieveQuote(a.Subject))
-	fmt.Fprintf(&b, "  :addresses [%s]\n", sieveQuote(a.Email))
-	fmt.Fprintf(&b, "  %s;\n", sieveQuote(a.Body))
-
-	if err := os.WriteFile(script, []byte(b.String()), 0600); err != nil {
-		return err
-	}
-	_ = os.Remove(script + "c")
-	_ = exec.Command("chown", "vmail:vmail", script).Run()
-	_ = os.MkdirAll(filepath.Join(home, "sieve"), 0700)
-	_ = exec.Command("chown", "-R", "vmail:vmail", filepath.Join(home, "sieve")).Run()
-	return nil
+	return m.renderMailboxLocked(a.Email)
 }
 
 // sieveQuote renders a Sieve string literal, escaping the two characters that would

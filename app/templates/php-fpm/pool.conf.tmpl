@@ -31,5 +31,5 @@ request_terminate_timeout = {{.RequestTimeout}}s
 chdir = /
 
 php_admin_value[open_basedir] = {{.HomeDir}}/:/tmp/
-php_admin_value[disable_functions] = exec,passthru,shell_exec,system,proc_open,popen
+php_admin_value[disable_functions] = exec,passthru,shell_exec,system,proc_open,popen,pcntl_exec
 php_admin_value[memory_limit] = {{.MemoryLimit}}

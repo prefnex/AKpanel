@@ -9,7 +9,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
+
+	"goravel/app/models"
 )
 
 // Service subdomains (cpanel. webmail. mail. ftp. …) ride on their domain's certificate.
@@ -95,38 +98,27 @@ func acmeReadyHosts(hosts []string, logf func(string)) []string {
 	return keep
 }
 
-// issueUncoveredServiceHosts gives every service subdomain the domain's certificate does
-// not cover a certificate of its own (/etc/akpanel/ssl/<host>/). Caller holds a.mu.
-func (a *ACMEService) issueUncoveredServiceHosts(domain, webroot string, logf func(string)) {
+// issueUncoveredServiceHosts gives every service subdomain in hosts that the domain's
+// certificate does not cover a certificate of its own (/etc/akpanel/ssl/<host>/), and
+// returns how many it issued. Caller holds a.mu.
+func (a *ACMEService) issueUncoveredServiceHosts(domain string, hosts []string, logf func(string)) int {
 	if !a.isAcmeAvailable() {
-		return
+		return 0
 	}
-	info, ok := InspectCertificateFile(filepath.Join(a.sslBaseDir, domain, "fullchain.pem"))
-	var names []string
-	if ok && !info.SelfSigned {
-		names = info.DNSNames
-	}
-	var missing []string
-	for _, h := range SiteServiceHosts(domain) {
-		if !certCovers(names, h) {
-			missing = append(missing, h)
-		}
-	}
+	missing := a.uncoveredServiceHosts(domain, hosts)
+	issued := 0
 	for _, h := range acmeReadyHosts(missing, logf) {
-		if own, ok := InspectCertificateFile(filepath.Join(a.sslBaseDir, h, "fullchain.pem")); ok &&
-			!own.SelfSigned && own.DaysLeft > 30 && certCovers(own.DNSNames, h) {
-			continue
-		}
 		dir := filepath.Join(a.sslBaseDir, h)
-		_ = os.MkdirAll(dir, 0755)
+		_ = os.MkdirAll("/var/www/html/.well-known/acme-challenge", 0755)
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		out, err := a.command(ctx, "--issue", "-d", h, "-w", webroot, "--server", "letsencrypt", "--force")
+		out, err := a.command(ctx, "--issue", "-d", h, "-w", "/var/www/html", "--server", "letsencrypt", "--force")
 		cancel()
 		a.logACME("service host "+h, string(out))
 		if err != nil {
 			logf(h + ": certificate request failed (see /var/log/akpanel/acme.log)")
 			continue
 		}
+		_ = os.MkdirAll(dir, 0755)
 		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
 		_, err = a.command(ctx, "--install-cert", "-d", h,
 			"--key-file", filepath.Join(dir, "privkey.pem"),
@@ -134,9 +126,82 @@ func (a *ACMEService) issueUncoveredServiceHosts(domain, webroot string, logf fu
 			"--reloadcmd", "service nginx reload 2>/dev/null || true; service apache2 reload 2>/dev/null || true")
 		cancel()
 		if err == nil {
+			issued++
 			logf(h + ": certificate issued")
 		}
 	}
+	return issued
+}
+
+// uncoveredServiceHosts: hosts that neither the domain's trusted certificate nor a valid
+// certificate of their own covers.
+func (a *ACMEService) uncoveredServiceHosts(domain string, hosts []string) []string {
+	var names []string
+	if info, ok := InspectCertificateFile(filepath.Join(a.sslBaseDir, domain, "fullchain.pem")); ok && !info.SelfSigned {
+		names = info.DNSNames
+	}
+	var missing []string
+	for _, h := range hosts {
+		if certCovers(names, h) {
+			continue
+		}
+		if own, ok := InspectCertificateFile(filepath.Join(a.sslBaseDir, h, "fullchain.pem")); ok &&
+			!own.SelfSigned && own.DaysLeft > 30 && certCovers(own.DNSNames, h) {
+			continue
+		}
+		missing = append(missing, h)
+	}
+	return missing
+}
+
+// EnsureServiceHostCertificates gives the service subdomains of every site with a trusted
+// certificate the certificate they are missing, then re-renders their vhosts. It repairs
+// sites whose certificate was issued before their DNS pointed here, or before the site
+// existed (accounts created by older releases), and retries names that failed earlier.
+func (a *ACMEService) EnsureServiceHostCertificates() int {
+	if panelOrm() == nil || !a.isAcmeAvailable() {
+		return 0
+	}
+	var rows []models.Website
+	if err := panelOrm().Query().Find(&rows); err != nil {
+		return 0
+	}
+	total := 0
+	for _, row := range rows {
+		d := strings.ToLower(strings.TrimSpace(row.Domain))
+		info, ok := InspectCertificateFile(filepath.Join(a.sslBaseDir, d, "fullchain.pem"))
+		if d == "" || !ok || info.SelfSigned {
+			continue // no trusted certificate for the site itself yet
+		}
+		hosts := SiteServiceHosts(d)
+		if len(a.uncoveredServiceHosts(d, hosts)) == 0 {
+			continue
+		}
+		a.mu.Lock()
+		n := a.issueUncoveredServiceHosts(d, hosts, func(m string) { a.logACME("note "+d, m) })
+		a.mu.Unlock()
+		if n > 0 {
+			total += n
+			_ = GetWebStack().RefreshDomainAndServices(d)
+		}
+	}
+	return total
+}
+
+var serviceCertWatcher sync.Once
+
+// StartServiceCertWatcher runs EnsureServiceHostCertificates shortly after start and then
+// every 6 hours (Let's Encrypt allows 5 failed validations per host per hour).
+func StartServiceCertWatcher() {
+	serviceCertWatcher.Do(func() {
+		go func() {
+			time.Sleep(90 * time.Second)
+			for {
+				NewACMEService().EnsureServiceHostCertificates()
+				time.Sleep(6 * time.Hour)
+			}
+		}()
+	})
 }
 
 func (a *ACMEService) command(ctx context.Context, args ...string) ([]byte, error) {

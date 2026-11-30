@@ -249,6 +249,25 @@ func SiteServiceHosts(domainName string) []string {
 	return hosts
 }
 
+// siteServiceHostsFor is SiteServiceHosts for a site that may not be saved yet: account
+// provisioning requests the certificate before the site row exists, and an empty list
+// there left cpanel./webmail./… on the server's own certificate. The owner then comes
+// from the document root and the default services apply.
+func siteServiceHostsFor(domainName, webroot string) []string {
+	if lookupWebsiteRow(domainName) != nil {
+		return SiteServiceHosts(domainName)
+	}
+	owner := siteOwner(WebsiteConfig{Domain: domainName, RootPath: webroot})
+	var hosts []string
+	for _, svc := range domain.DefaultSiteServices(owner, isSubdomainOfSite(domainName)) {
+		host := svc.Host(domainName)
+		if lookupWebsiteRow(host) == nil {
+			hosts = append(hosts, host)
+		}
+	}
+	return hosts
+}
+
 // EnabledSiteServicesFor is the list view's cheap form of SiteServices.
 func EnabledSiteServicesFor(row *models.Website) []domain.SiteService {
 	enabled, _ := enabledSiteServices(websiteConfigFromRow(row), row)

@@ -13,9 +13,11 @@ type LoginLimiter struct {
 }
 
 const (
-	loginWindow       = 15 * time.Minute
-	maxFailsPerKey    = 5
-	maxFailsPerIP     = 20
+	loginWindow    = 15 * time.Minute
+	maxFailsPerKey = 5
+	maxFailsPerIP  = 20
+	// Per account name across every address: a slow, distributed guess still stops here.
+	maxFailsPerUser = 50
 )
 
 var (
@@ -32,6 +34,10 @@ func GetLoginLimiter() *LoginLimiter {
 
 func limiterKeys(scope, ip, username string) (string, string) {
 	return scope + "|" + ip + "|" + strings.ToLower(strings.TrimSpace(username)), scope + "|" + ip
+}
+
+func userOnlyKey(scope, username string) string {
+	return scope + "|*|" + strings.ToLower(strings.TrimSpace(username))
 }
 
 func (l *LoginLimiter) recent(key string, now time.Time) []time.Time {
@@ -58,7 +64,7 @@ func (l *LoginLimiter) Allowed(scope, ip, username string) (bool, time.Duration)
 	for _, k := range []struct {
 		key string
 		max int
-	}{{userKey, maxFailsPerKey}, {ipKey, maxFailsPerIP}} {
+	}{{userKey, maxFailsPerKey}, {ipKey, maxFailsPerIP}, {userOnlyKey(scope, username), maxFailsPerUser}} {
 		if fails := l.recent(k.key, now); len(fails) >= k.max {
 			return false, loginWindow - now.Sub(fails[0])
 		}
@@ -73,6 +79,8 @@ func (l *LoginLimiter) Fail(scope, ip, username string) {
 	userKey, ipKey := limiterKeys(scope, ip, username)
 	l.failures[userKey] = append(l.recent(userKey, now), now)
 	l.failures[ipKey] = append(l.recent(ipKey, now), now)
+	uk := userOnlyKey(scope, username)
+	l.failures[uk] = append(l.recent(uk, now), now)
 }
 
 func (l *LoginLimiter) Success(scope, ip, username string) {

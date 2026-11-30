@@ -237,10 +237,13 @@ func (s *UserAccountService) FixPermissions(username string) error {
 		return fmt.Errorf("home directory not found: %s", homeDir)
 	}
 
-	_ = exec.Command("chown", "-R", fmt.Sprintf("%s:%s", username, username), homeDir).Run()
-	_ = exec.Command("chmod", "711", homeDir).Run()
-	_ = exec.Command("bash", "-c", fmt.Sprintf("find %s/domains -type d -exec chmod 755 {} + 2>/dev/null || true", homeDir)).Run()
-	_ = exec.Command("bash", "-c", fmt.Sprintf("find %s/domains -type f -exec chmod 644 {} + 2>/dev/null || true", homeDir)).Run()
+	// Never follows a symlink the account planted (a plain chown -R as root could).
+	if t, err := LookupTenant(username); err == nil {
+		_ = fixTreeOwnership(homeDir, homeDir, t.UID, t.GID)
+	}
+	_ = os.Chmod(homeDir, 0711)
+	_ = exec.Command("find", "-P", homeDir+"/domains", "-type", "d", "-exec", "chmod", "755", "{}", "+").Run()
+	_ = exec.Command("find", "-P", homeDir+"/domains", "-type", "f", "-exec", "chmod", "644", "{}", "+").Run()
 
 	return nil
 }
@@ -288,6 +291,10 @@ func (s *UserAccountService) suspend(username, kind, reason string) error {
 		return err
 	}
 	RemoveTenantCrontab(username)
+	if kind == "admin" {
+		// Limit suspensions keep the panel open (to clean up); an admin suspension does not.
+		RevokeSessions(TokenScopeClient, username, "", "")
+	}
 	_ = exec.Command("usermod", "-L", username).Run()
 	_ = exec.Command("usermod", "-s", "/usr/sbin/nologin", username).Run()
 	RefreshAccountHold(acc)
@@ -353,8 +360,9 @@ func (s *UserAccountService) ResetPassword(username, newPassword string) error {
 
 	// 3. Pure-FTPd virtual map + mkdb (UnixAuthentication still uses shadow from step 1)
 	_ = GetFTPService().SetPrimaryPassword(username, newPassword)
-	_ = GetRedisService().SetUserPassword(username, newPassword)
 	PersistAccountMySQLPassword(username, newPassword)
+	// Browsers signed in with the old password are signed out.
+	RevokeSessions(TokenScopeClient, username, "", "")
 
 	// 4. Update AKpanel Client Portal auth hash in users.json
 	list, _ := s.readUsers()
@@ -461,14 +469,23 @@ func (s *UserAccountService) DeleteUser(username string) error {
 	}
 
 	// Delete Linux OS User & clean directories
+	RevokeSessions(TokenScopeClient, username, "", "")
 	RemoveTenantCrontab(username)
+	// Node.js services run as the user, so they go before userdel.
+	RemoveAccountNodeApps(username)
+	RemoveAccountRedis(username)
 	RemoveAccountResources(username)
 	_ = os.Remove("/etc/security/limits.d/akpanel-" + filepath.Base(username) + ".conf")
 	_ = os.Remove("/etc/security/limits.d/" + filepath.Base(username) + ".conf")
 	_ = exec.Command("userdel", "-r", username).Run()
 	// Databases, MySQL users, FTP sub-accounts and cron records; run outside this lock
 	// because the client service reads users while holding its own.
-	go GetClientService().PurgeAccount(username)
+	go func() {
+		GetClientService().PurgeAccount(username)
+		DropAccountPostgres(username)
+		DropAccountMongo(username)
+		ForgetAccountRecords(username)
+	}()
 	_ = GetRedisService().DeleteUser(username)
 	NewIPService().ReleaseUserIPv6(username)
 	if homeDir != "" && (strings.HasPrefix(homeDir, "/home/") || strings.HasPrefix(homeDir, "/var/www/vhosts/")) {

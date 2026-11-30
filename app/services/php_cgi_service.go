@@ -83,7 +83,7 @@ func EnsurePHPCGIWrapper(owner, version string) (string, error) {
 		args = append(args,
 			"-d", fmt.Sprintf("open_basedir=%s/:/tmp/", strings.TrimRight(home, "/")),
 			"-d", "memory_limit="+memLimit,
-			"-d", "disable_functions=exec,passthru,shell_exec,system,proc_open,popen",
+			"-d", "disable_functions=exec,passthru,shell_exec,system,proc_open,popen,pcntl_exec",
 		)
 	}
 

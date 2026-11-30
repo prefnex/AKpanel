@@ -194,6 +194,9 @@ Restart=on-failure
 RestartSec=2
 KillMode=mixed
 TimeoutStopSec=15
+# The account's PHP gets its own /tmp, so files one site leaves there are not readable by
+# another account's scripts.
+PrivateTmp=yes
 
 [Install]
 WantedBy=multi-user.target %[5]s

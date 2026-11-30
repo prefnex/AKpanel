@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -154,7 +155,7 @@ func (a *ACMEService) IssueSSL(domain, webroot, email string) (*SSLStatus, error
 		// certificate. One that does not point here fails the whole order, so the retry
 		// drops them and secures the domain alone.
 		logf := func(m string) { a.logACME("note "+domain, m) }
-		serviceHosts := acmeReadyHosts(SiteServiceHosts(domain), logf)
+		serviceHosts := acmeReadyHosts(siteServiceHostsFor(domain, webroot), logf)
 		for attempt := 1; attempt <= 2 && !issueSuccess; attempt++ {
 			if attempt > 1 {
 				time.Sleep(time.Duration(attempt*8) * time.Second)
@@ -215,7 +216,7 @@ func (a *ACMEService) IssueSSL(domain, webroot, email string) (*SSLStatus, error
 
 	if issueSuccess {
 		// Names that fell out of the combined order (attempt 2) get their own certificate.
-		a.issueUncoveredServiceHosts(domain, webroot, func(m string) { a.logACME("note "+domain, m) })
+		a.issueUncoveredServiceHosts(domain, siteServiceHostsFor(domain, webroot), func(m string) { a.logACME("note "+domain, m) })
 		_ = exec.Command("service", "nginx", "reload").Run()
 		return &SSLStatus{
 			Domain:       domain,
@@ -444,15 +445,25 @@ func (a *ACMEService) InstallCustomCertificate(domain, certContent, keyContent, 
 		return fmt.Errorf("certificate and private key content are required")
 	}
 
+	fullCert := strings.TrimSpace(certContent)
+	if strings.TrimSpace(caBundle) != "" {
+		fullCert += "\n" + strings.TrimSpace(caBundle)
+	}
+	// A bad pair would stop nginx from loading for every site, so check it first.
+	if err := validateCertificatePair(domain, fullCert, strings.TrimSpace(keyContent)); err != nil {
+		return err
+	}
+
 	domainDir := filepath.Join(a.sslBaseDir, domain)
 	_ = os.MkdirAll(domainDir, 0755)
 
 	certPath := filepath.Join(domainDir, "fullchain.pem")
 	keyPath := filepath.Join(domainDir, "privkey.pem")
 
-	fullCert := strings.TrimSpace(certContent)
-	if strings.TrimSpace(caBundle) != "" {
-		fullCert += "\n" + strings.TrimSpace(caBundle)
+	// acme.sh would put its own certificate back on the next renewal run.
+	if a.isAcmeAvailable() {
+		_ = exec.Command(a.acmeBin, "--remove", "-d", domain).Run()
+		_ = exec.Command(a.acmeBin, "--remove", "-d", domain, "--ecc").Run()
 	}
 
 	if err := os.WriteFile(certPath, []byte(fullCert), 0644); err != nil {
@@ -466,6 +477,30 @@ func (a *ACMEService) InstallCustomCertificate(domain, certContent, keyContent, 
 	_ = exec.Command("service", "nginx", "reload").Run()
 	_ = exec.Command("service", "apache2", "reload").Run()
 
+	return nil
+}
+
+// validateCertificatePair checks that the key matches the certificate, that the
+// certificate names domain and that it is currently valid.
+func validateCertificatePair(domain, certPEM, keyPEM string) error {
+	pair, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
+	if err != nil {
+		return fmt.Errorf("the certificate and private key do not match or are not PEM: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return fmt.Errorf("cannot read the certificate: %v", err)
+	}
+	if err := leaf.VerifyHostname(domain); err != nil {
+		return fmt.Errorf("the certificate is not for %s (it covers %s)", domain, strings.Join(leaf.DNSNames, ", "))
+	}
+	now := time.Now()
+	if now.After(leaf.NotAfter) {
+		return fmt.Errorf("the certificate expired on %s", leaf.NotAfter.Format("2006-01-02"))
+	}
+	if now.Before(leaf.NotBefore) {
+		return fmt.Errorf("the certificate is not valid before %s", leaf.NotBefore.Format("2006-01-02"))
+	}
 	return nil
 }
 
@@ -538,7 +573,7 @@ func (a *ACMEService) IssueWildcard(domain, webroot string) (*SSLStatus, error) 
 			base := []string{"--issue", "-d", domain, "-d", "www." + domain}
 			tail := []string{"-w", "/var/www/html", "--server", "letsencrypt", "--force"}
 			httpArgs := append([]string{}, base...)
-			for _, h := range acmeReadyHosts(SiteServiceHosts(domain), logf) {
+			for _, h := range acmeReadyHosts(siteServiceHostsFor(domain, webroot), logf) {
 				httpArgs = append(httpArgs, "-d", h)
 			}
 			out2, err2 := exec.Command(a.acmeBin, append(httpArgs, tail...)...).CombinedOutput()
@@ -574,7 +609,7 @@ func (a *ACMEService) IssueWildcard(domain, webroot string) (*SSLStatus, error) 
 	}
 
 	if issueSuccess {
-		a.issueUncoveredServiceHosts(domain, "/var/www/html", func(m string) { a.logACME("note "+domain, m) })
+		a.issueUncoveredServiceHosts(domain, siteServiceHostsFor(domain, webroot), func(m string) { a.logACME("note "+domain, m) })
 		_ = GetMailAuthService().EnsureDovecotConfig()
 		return &SSLStatus{
 			Domain: domain, Issuer: "Let's Encrypt (wildcard)", Status: "Active",

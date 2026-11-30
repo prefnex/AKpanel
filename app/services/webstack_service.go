@@ -886,6 +886,9 @@ func (w *WebStackService) renderGlobals(t *fsTxn, mode domain.Mode) error {
 	if apacheInstalled() {
 		if mode == domain.ModeApache {
 			g.ExtraListen = []string{internalRoundcubeAddr, internalPMAAddr}
+			if _, err := os.Stat(filepath.Join(adminerRoot, "index.php")); err == nil {
+				g.ExtraListen = append(g.ExtraListen, internalAdminAddr)
+			}
 		}
 		ports, err := templates.Render("apache", "ports.conf.tmpl", g)
 		if err != nil {

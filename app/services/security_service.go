@@ -673,8 +673,8 @@ func commentSSHPortInMainConfig() {
 }
 
 func writeFail2banSSHPort(port int) {
-	_ = os.MkdirAll("/etc/fail2ban/jail.d", 0755)
-	body := fmt.Sprintf("# Managed by AKpanel\n[sshd]\nenabled = true\nport = %d\n", port)
-	_ = os.WriteFile("/etc/fail2ban/jail.d/akpanel-sshd.conf", []byte(body), 0644)
-	_ = exec.Command("fail2ban-client", "reload").Run()
+	// The [sshd] jail lives in jail.d/akpanel.local and follows CurrentSSHPort().
+	if _, err := exec.LookPath("fail2ban-client"); err == nil {
+		_ = ApplyFail2ban(readF2BSettings())
+	}
 }
