@@ -284,7 +284,7 @@ export default function PackagesManager({ showToast }) {
                     <Mail className="w-3.5 h-3.5 text-teal-400" />
                     <span>Hourly Emails</span>
                   </span>
-                  <span className="font-mono text-zinc-300">{pkg.hourly_emails || 100} / hr</span>
+                  <span className="font-mono text-zinc-300">{pkg.hourly_emails > 0 ? `${pkg.hourly_emails} / hr` : pkg.hourly_emails < 0 ? 'No limit' : 'Server default'}</span>
                 </div>
               </div>
             </div>
@@ -442,11 +442,12 @@ export default function PackagesManager({ showToast }) {
               </div>
 
               <div className="space-y-1">
-                <label className="font-bold text-zinc-300">Hourly Emails:</label>
+                <label className="font-bold text-zinc-300" title="Recipients an hour over SMTP and PHP mail(). 0 = server default (Email → Outgoing mail), -1 = no limit.">Outgoing mail / hour:</label>
                 <Input
                   type="number"
+                  min={-1}
                   value={formData.hourly_emails}
-                  onChange={(e) => setFormData(prev => ({ ...prev, hourly_emails: parseInt(e.target.value) || 100 }))}
+                  onChange={(e) => { const n = parseInt(e.target.value, 10); setFormData(prev => ({ ...prev, hourly_emails: Number.isNaN(n) ? 0 : Math.max(-1, n) })); }}
                   className="bg-zinc-950 border-zinc-800 rounded-xl text-xs font-mono text-white"
                 />
               </div>

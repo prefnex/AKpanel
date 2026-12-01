@@ -307,8 +307,8 @@ func (m *MailAuthService) ensurePostfixMailStackLocked(uid, gid string) {
 	_ = exec.Command("postconf", "-e", "smtpd_sasl_type = dovecot").Run()
 	_ = exec.Command("postconf", "-e", "smtpd_sasl_path = private/auth").Run()
 	_ = exec.Command("postconf", "-e", "smtpd_sasl_auth_enable = yes").Run()
-	_ = exec.Command("postconf", "-e", "smtpd_relay_restrictions = permit_mynetworks, permit_sasl_authenticated, reject_unauth_destination").Run()
-	_ = exec.Command("postconf", "-e", "smtpd_recipient_restrictions = permit_mynetworks, permit_sasl_authenticated, reject_unauth_destination").Run()
+	_ = exec.Command("postconf", "-e", "smtpd_relay_restrictions = "+mailRelayRestrictions()).Run()
+	_ = exec.Command("postconf", "-e", "smtpd_recipient_restrictions = "+mailRelayRestrictions()).Run()
 	_ = exec.Command("postconf", "-e", "mydestination = $myhostname, localhost.$mydomain, localhost").Run()
 	_ = exec.Command("postconf", "-e", "local_recipient_maps =").Run()
 	_ = exec.Command("postconf", "-e", "virtual_mailbox_base = /var/vmail").Run()
@@ -426,8 +426,8 @@ func ensurePostfixMasterServices() {
   -o smtpd_sasl_auth_enable=yes
   -o smtpd_tls_auth_only=no
   -o smtpd_reject_unlisted_recipient=no
-  -o smtpd_client_restrictions=permit_sasl_authenticated,permit_mynetworks,reject
-  -o smtpd_relay_restrictions=permit_sasl_authenticated,permit_mynetworks,reject
+  -o smtpd_client_restrictions=permit_sasl_authenticated,reject
+  -o smtpd_relay_restrictions=permit_sasl_authenticated,reject
 `
 	}
 	if needSmtps {
@@ -436,8 +436,8 @@ func ensurePostfixMasterServices() {
   -o smtpd_tls_wrappermode=yes
   -o smtpd_sasl_auth_enable=yes
   -o smtpd_reject_unlisted_recipient=no
-  -o smtpd_client_restrictions=permit_sasl_authenticated,permit_mynetworks,reject
-  -o smtpd_relay_restrictions=permit_sasl_authenticated,permit_mynetworks,reject
+  -o smtpd_client_restrictions=permit_sasl_authenticated,reject
+  -o smtpd_relay_restrictions=permit_sasl_authenticated,reject
 `
 	}
 	_ = os.WriteFile(master, append(b, []byte(block)...), 0644)
@@ -620,7 +620,7 @@ func (m *MailAuthService) RemoveMailboxPassword(email string) error {
 func (m *MailAuthService) EnsurePostfixVirtualConfig() error {
 	uid, gid := ensureVmailIdentity()
 	_ = exec.Command("postconf", "-e", "mydestination = $myhostname, localhost.$mydomain, localhost").Run()
-	_ = exec.Command("postconf", "-e", "smtpd_recipient_restrictions = permit_mynetworks, permit_sasl_authenticated, reject_unauth_destination").Run()
+	_ = exec.Command("postconf", "-e", "smtpd_recipient_restrictions = "+mailRelayRestrictions()).Run()
 	_ = exec.Command("postconf", "-e", "local_recipient_maps =").Run()
 	_ = exec.Command("postconf", "-e", "virtual_mailbox_domains=/etc/postfix/vmailbox_domains").Run()
 	_ = exec.Command("postconf", "-e", "virtual_mailbox_maps=hash:/etc/postfix/vmailbox").Run()

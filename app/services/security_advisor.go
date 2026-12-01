@@ -240,6 +240,41 @@ func RunSecurityAdvisor() []AdvisorCheck {
 	default:
 		add(check("malware", "Malware", "Malware scan", "ok", "The last scan found nothing."))
 	}
+
+	// Outgoing mail: blacklists and the mail guard.
+	if _, err := exec.LookPath("postconf"); err == nil {
+		if r := ReadRBLReport(); r != nil && r.Listed > 0 {
+			names := []string{}
+			for _, x := range r.Results {
+				if x.Listed {
+					names = append(names, x.Name)
+				}
+			}
+			c := check("mail-rbl", "Mail", "Server IP on mail blacklists", "critical", "Listed on "+strings.Join(names, ", ")+": mail from this server lands in spam or is refused.")
+			c.Link = "/emails/outgoing"
+			add(c)
+		} else if r != nil {
+			add(check("mail-rbl", "Mail", "Mail blacklists", "ok", fmt.Sprintf("Not listed on any of the %d lists checked.", len(rblZones))))
+		}
+		st := mailGuardStatus()
+		gs := GetMailGuardSettings()
+		switch {
+		case st.LocalRelay:
+			c := check("mail-relay", "Mail", "Local programs can send mail without logging in", "warn", "Any script on the server can relay mail through port 25, with no limits.")
+			c.Link = "/emails/outgoing"
+			add(c)
+		case !st.Milter || gs.AccountPerHour == 0:
+			c := check("mail-guard", "Mail", "No limit on outgoing mail", "warn", "One hacked site could send thousands of spam messages and get the server blacklisted.")
+			c.Link = "/emails/outgoing"
+			add(c)
+		case !st.SenderCheck:
+			c := check("mail-sender", "Mail", "Mailboxes can send as any address", "warn", "A logged-in mailbox can forge other domains' addresses.")
+			c.Link = "/emails/outgoing"
+			add(c)
+		default:
+			add(check("mail-guard", "Mail", "Outgoing mail protection", "ok", "Sending limits, the sender check and local relay protection are on."))
+		}
+	}
 	return out
 }
 

@@ -25,6 +25,7 @@ const ClientFiltersPage = lazy(() => import('./components/mail/ClientFiltersPage
 const ClientSpamPage = lazy(() => import('./components/mail/ClientSpamPage'));
 const ClientMailRoutingPage = lazy(() => import('./components/mail/ClientMailRoutingPage'));
 const ClientMailImportPage = lazy(() => import('./components/mail/ClientMailImportPage'));
+const ClientSendingPage = lazy(() => import('./components/mail/ClientSendingPage'));
 const ClientFixAccountPage = lazy(() => import('./components/tools/ClientFixAccountPage'));
 const ClientGitPage = lazy(() => import('./components/tools/ClientGitPage'));
 const ClientCloudflarePage = lazy(() => import('./components/tools/ClientCloudflarePage'));
@@ -298,6 +299,7 @@ export default function ClientApp() {
           <Route path="/email/spam" element={<ClientSpamPage />} />
           <Route path="/email/routing" element={<ClientMailRoutingPage />} />
           <Route path="/email/import" element={<ClientMailImportPage />} />
+          <Route path="/email/sending" element={<ClientSendingPage />} />
           <Route path="/postgres" element={<ClientPostgresPage username={username} />} />
           <Route path="/mongo" element={<ClientMongoPage username={username} />} />
           <Route path="/node" element={<ClientNodePage />} />

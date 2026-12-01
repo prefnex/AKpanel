@@ -45,6 +45,7 @@ const GROUPS = [
       { key: 'max_databases', label: 'Databases', unit: '' },
       { key: 'max_emails', label: 'Mailboxes', unit: '' },
       { key: 'max_ftp', label: 'FTP accounts', unit: '' },
+      { key: 'mail_per_hour', label: 'Outgoing mail per hour', unit: 'recipients', hint: 'Over SMTP and PHP mail(). Past it, mail waits for the next hour; see Email → Outgoing mail.' },
     ],
   },
 ];

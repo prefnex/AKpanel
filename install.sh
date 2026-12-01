@@ -451,7 +451,8 @@ if [ "$REBUILD" = true ]; then
     echo -e "${CYAN}🧹 Tearing down existing AKpanel services...${NC}"
     systemctl stop akpanel 2>/dev/null || true
     pkill -9 -f '/usr/local/bin/akpanel' 2>/dev/null || true
-    rm -rf "$INSTALL_DIR" /etc/akpanel /usr/local/bin/akpanel
+    rm -rf "$INSTALL_DIR" /etc/akpanel /usr/local/bin/akpanel /usr/local/bin/akpanel-sendmail
+    rm -f /etc/php/*/*/conf.d/99-akpanel-mail.ini 2>/dev/null || true
     echo -e "${GREEN}✓ Clean state ready. Proceeding with fresh installation...${NC}\n"
 fi
 
@@ -1568,9 +1569,14 @@ EOF
         cd "$PROJECT_ROOT"
         go mod tidy >> "$LOG_FILE" 2>&1 || true
         go build -ldflags="-s -w" -o /usr/local/bin/akpanel main.go >> "$LOG_FILE" 2>&1 || true
+        go build -ldflags="-s -w" -o "$PROJECT_ROOT/akpanel-sendmail" ./cmd/akpanel-sendmail >> "$LOG_FILE" 2>&1 || true
     fi
 
     chmod +x /usr/local/bin/akpanel 2>/dev/null || true
+    # PHP mail() client: the panel installs it as /usr/local/bin/akpanel-sendmail on start.
+    if [ -f "$PROJECT_ROOT/akpanel-sendmail" ]; then
+        install -m 0755 "$PROJECT_ROOT/akpanel-sendmail" /usr/local/bin/akpanel-sendmail 2>/dev/null || true
+    fi
 
     akp_progress 86 "Applying web stack profile (${AKPANEL_WEB_PROFILE})"
     configure_nginx_php

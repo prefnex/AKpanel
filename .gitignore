@@ -1,6 +1,7 @@
 # Compiled Binaries & Release Archives
 akpanel
 akpanel-bin
+/akpanel-sendmail
 *.bin
 *.exe
 dist/

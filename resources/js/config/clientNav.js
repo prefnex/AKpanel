@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, Globe, Network, Database, FolderTree, Server, Mail, Clock, Code2, Archive,
   Layers, Link2, Shuffle, ShieldCheck, Forward, MailCheck, Filter, ShieldBan, Route, Download,
-  GitBranch, Cloud, Wrench, AppWindow, Hexagon, Leaf, Rows3, Zap, Lock, ScanSearch,
+  GitBranch, Cloud, Wrench, AppWindow, Hexagon, Leaf, Rows3, Zap, Lock, ScanSearch, Send,
 } from 'lucide-react';
 
 // Client portal navigation (sidebar, breadcrumbs, ⌘K).
@@ -49,6 +49,7 @@ export const clientNav = [
       { title: 'Spam filter', url: '/email/spam', icon: ShieldBan },
       { title: 'Email routing', url: '/email/routing', icon: Route },
       { title: 'Email importer', url: '/email/import', icon: Download },
+      { title: 'Sending & deliverability', url: '/email/sending', icon: Send },
     ],
   },
   {

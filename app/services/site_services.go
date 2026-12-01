@@ -59,7 +59,7 @@ func siteServiceVhost(svc domain.SiteService, site string) ServiceVhost {
 		s := clientPanelService(host)
 		s.Site = site
 		return s
-	case domain.ServiceFTP:
+	case domain.ServiceFTP, domain.ServiceMTASTS:
 		return ServiceVhost{Name: host, Kind: "info", Host: host, Site: site, Root: filepath.Join(serviceInfoRoot, host)}
 	default: // webmail, mail
 		return ServiceVhost{Name: host, Kind: "webmail", Host: host, Site: site}
@@ -71,6 +71,10 @@ func writeServiceInfoPage(s ServiceVhost) {
 		return
 	}
 	_ = os.MkdirAll(s.Root, 0755)
+	if strings.HasPrefix(s.Host, string(domain.ServiceMTASTS)+".") {
+		writeMTASTSPolicyFor(s.Site, s.Root)
+		return
+	}
 	index := filepath.Join(s.Root, "index.html")
 	if _, err := os.Stat(index); err == nil {
 		return

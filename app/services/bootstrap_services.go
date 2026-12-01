@@ -205,6 +205,8 @@ func RepairOnBoot() {
 		}},
 		// cpanel./webmail./… of a site whose certificate left them out get their own.
 		{"service subdomain certificates", StartServiceCertWatcher},
+		// Outgoing mail limits, spam scan, sender check, PHP mail() and the blacklist monitor.
+		{"mail guard", StartMailGuard},
 	}
 
 	for _, step := range steps {

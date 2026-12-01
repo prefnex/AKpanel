@@ -15,10 +15,16 @@ const (
 	ServiceMail    SiteService = "mail"    // Roundcube too; also the MX / IMAP / SMTP host name
 	ServiceCpanel  SiteService = "cpanel"  // the account's client panel
 	ServiceFTP     SiteService = "ftp"     // small info page; the name is what FTP clients connect to
+	// MTA-STS policy host (mta-sts.<domain>/.well-known/mta-sts.txt). Never on by default: it
+	// needs its DNS record first, which turning MTA-STS on in the mail settings adds.
+	ServiceMTASTS SiteService = "mta-sts"
 )
 
 // AllSiteServices in display order.
-var AllSiteServices = []SiteService{ServiceWebmail, ServiceMail, ServiceCpanel, ServiceFTP}
+var AllSiteServices = []SiteService{ServiceWebmail, ServiceMail, ServiceCpanel, ServiceFTP, ServiceMTASTS}
+
+// accountDefaultServices are the services an account domain gets unless changed.
+var accountDefaultServices = []SiteService{ServiceWebmail, ServiceMail, ServiceCpanel, ServiceFTP}
 
 // SiteServicesNone is stored when the owner turned every service off (empty means "default").
 const SiteServicesNone = "none"
@@ -40,6 +46,8 @@ func (s SiteService) Info() SiteServiceInfo {
 		return SiteServiceInfo{s, "Client panel", "The account's control panel on cpanel.<domain>"}
 	case ServiceFTP:
 		return SiteServiceInfo{s, "FTP", "ftp.<domain> for FTP clients, with an info page over HTTP"}
+	case ServiceMTASTS:
+		return SiteServiceInfo{s, "MTA-STS", "mta-sts.<domain>: tells other mail servers to deliver here over TLS only"}
 	}
 	return SiteServiceInfo{ID: s, Title: string(s)}
 }
@@ -57,7 +65,7 @@ func DefaultSiteServices(owner string, isSubdomainOfSite bool) []SiteService {
 	if owner == "" || owner == "root" {
 		return []SiteService{ServiceWebmail, ServiceMail}
 	}
-	return append([]SiteService(nil), AllSiteServices...)
+	return append([]SiteService(nil), accountDefaultServices...)
 }
 
 // ParseSiteServices reads the stored column: "" → defaults, "none" → no services,
@@ -102,7 +110,7 @@ func FormatSiteServices(list []SiteService) string {
 
 // ServiceHostPrefixes are the first labels every per-domain service vhost may use, including
 // legacy ones (imap./pop.) that older releases created and that are cleaned up on rebuild.
-var ServiceHostPrefixes = []string{"webmail", "mail", "cpanel", "ftp", "imap", "pop"}
+var ServiceHostPrefixes = []string{"webmail", "mail", "cpanel", "ftp", "mta-sts", "imap", "pop"}
 
 func toStrings(list []SiteService) []string {
 	out := make([]string, len(list))

@@ -38,6 +38,8 @@ type LimitOverrides struct {
 	MaxDatabases   int `json:"max_databases"`
 	MaxEmails      int `json:"max_emails"`
 	MaxFTP         int `json:"max_ftp"`
+	// Outgoing mail recipients an hour (mail guard): 0 = package / server default.
+	MailPerHour int `json:"mail_per_hour"`
 }
 
 // EffectiveLimits are the values in force for an account (0 = unlimited).
@@ -55,7 +57,7 @@ func (o LimitOverrides) Validate() error {
 		"disk quota": o.DiskQuotaMB, "bandwidth": o.BandwidthMB, "inodes": o.Inodes, "memory": o.MemoryMB,
 		"CPU": o.CPUPercent, "disk I/O": o.IOMBps, "processes": o.MaxProcesses, "open files": o.OpenFiles,
 		"PHP memory": o.PHPMemoryMB, "domains": o.MaxDomains, "databases": o.MaxDatabases,
-		"mailboxes": o.MaxEmails, "FTP accounts": o.MaxFTP,
+		"mailboxes": o.MaxEmails, "FTP accounts": o.MaxFTP, "outgoing mail per hour": o.MailPerHour,
 	} {
 		if err := check(name, v); err != nil {
 			return err
@@ -90,7 +92,7 @@ func resolveLimit(override, pkg int) int {
 // PackageLimits are the limits a package gives an account with no overrides.
 func PackageLimits(p *HostingPackage) EffectiveLimits {
 	if p == nil {
-		return EffectiveLimits{PHPMemoryMB: 256, MaxPHPChildren: 5, MaxProcesses: 40, OpenFiles: 1024}
+		return EffectiveLimits{PHPMemoryMB: 256, MaxPHPChildren: 5, MaxProcesses: 40, OpenFiles: 1024, MailPerHour: packageMailPerHour(nil)}
 	}
 	return EffectiveLimits{
 		DiskQuotaMB: p.DiskQuotaMB, BandwidthMB: p.BandwidthMB, Inodes: p.MaxInodes,
@@ -98,7 +100,20 @@ func PackageLimits(p *HostingPackage) EffectiveLimits {
 		MaxProcesses: p.Nproc, OpenFiles: p.Nofile,
 		PHPMemoryMB: p.EffectiveRAMLimitMB(), MaxPHPChildren: p.EffectiveMaxPHPChildren(),
 		MaxDomains: p.MaxDomains, MaxDatabases: p.MySQLDatabases, MaxEmails: p.EmailAccounts, MaxFTP: p.FTPAccounts,
+		MailPerHour: packageMailPerHour(p),
 	}
+}
+
+// packageMailPerHour is a package's outgoing mail limit with the server default filled in
+// (packages store 0 for "server default" and -1 for "no limit").
+func packageMailPerHour(p *HostingPackage) int {
+	switch {
+	case p != nil && p.HourlyEmails > 0:
+		return p.HourlyEmails
+	case p != nil && p.HourlyEmails < 0:
+		return 0
+	}
+	return readMailGuardSettings().AccountPerHour
 }
 
 // ResolveAccountLimits returns the limits in force for an account.
@@ -127,6 +142,7 @@ func ResolveAccountLimits(u *UserAccount) EffectiveLimits {
 		MaxDatabases:   resolveLimit(o.MaxDatabases, base.MaxDatabases),
 		MaxEmails:      resolveLimit(o.MaxEmails, base.MaxEmails),
 		MaxFTP:         resolveLimit(o.MaxFTP, base.MaxFTP),
+		MailPerHour:    resolveLimit(o.MailPerHour, base.MailPerHour),
 	}
 	if l.MaxPHPChildren <= 0 {
 		l.MaxPHPChildren = 5

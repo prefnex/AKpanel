@@ -62,12 +62,16 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
             -ldflags="-s -w -X 'main.Version=${{ steps.vars.outputs.tag }}'" \
             -o dist/amd64/akpanel main.go
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" \
+            -o dist/amd64/akpanel-sendmail ./cmd/akpanel-sendmail
 
           # Linux ARM64 (aarch64)
           echo "🔨 Compiling for linux/arm64..."
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build \
             -ldflags="-s -w -X 'main.Version=${{ steps.vars.outputs.tag }}'" \
             -o dist/arm64/akpanel main.go
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" \
+            -o dist/arm64/akpanel-sendmail ./cmd/akpanel-sendmail
 
       - name: Package Release Bundles
         run: |
@@ -81,6 +85,9 @@ jobs:
             # Copy binary
             cp "dist/${ARCH}/akpanel" "${BUNDLE_DIR}/akpanel"
             chmod +x "${BUNDLE_DIR}/akpanel"
+            # PHP mail() client (runs as the hosting account; see app/services/mail_guard*.go)
+            cp "dist/${ARCH}/akpanel-sendmail" "${BUNDLE_DIR}/akpanel-sendmail"
+            chmod +x "${BUNDLE_DIR}/akpanel-sendmail"
 
             # Copy frontend assets and views
             cp -r public "${BUNDLE_DIR}/"

@@ -73,6 +73,7 @@ export const adminNav = [
           { title: 'Aliases', url: '/emails/aliases' },
           { title: 'Autoresponders', url: '/emails/autoresponders' },
           { title: 'Routing', url: '/emails/routing' },
+          { title: 'Outgoing mail', url: '/emails/outgoing' },
           { title: 'Mail queue', url: '/emails/queue' },
           { title: 'Mail server', url: '/emails/server' },
           { title: 'DKIM & DNS', url: '/emails/dkim' },

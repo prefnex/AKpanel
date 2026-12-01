@@ -2,6 +2,45 @@
 
 All notable changes to AKpanel are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Outgoing mail protection** (Email → Outgoing mail), to keep the server's mail out of
+  spam folders and off blacklists:
+  - Hourly sending limits per account and per mailbox, plus a cap on recipients per message.
+    Past a limit, mail is held back (451) and the sender retries later. The account limit
+    comes from the package's *Hourly emails* (now enforced), the account's own limits, or a
+    server default.
+  - Every message that leaves is checked by SpamAssassin, and spam is refused. Repeated
+    spam suspends the account's sending automatically. The root user can suspend or resume
+    any account's sending.
+  - PHP `mail()` goes through the panel under the same limits and spam check. The new
+    `akpanel-sendmail` client identifies the account from the kernel, and the log names the
+    script that sent. Hosting accounts can no longer run Postfix's `sendmail` directly.
+  - A logged-in mailbox may only send from addresses its account owns (or, in strict mode,
+    from its own address and forwarders).
+  - Blacklist monitor: the server's IP is checked against ten major DNSBLs every 6 hours.
+    It is also shown in the security center, with removal links.
+  - The mail queue grouped by sender, with deletion of everything one sender queued.
+  - A log of refused and limited mail, for the root user and for each account.
+- **Domain authentication** for every mail domain, for the root user and for each account
+  (Email → Sending & deliverability). It shows live SPF, DKIM, DMARC, MX, reverse DNS and
+  MTA-STS checks, and sets:
+  - the DMARC policy, refused until SPF and DKIM pass;
+  - MTA-STS with TLS-RPT, publishing `mta-sts.<domain>` with its own certificate and the
+    DNS records.
+- Outgoing mail limits in the package form and in each account's Limits dialog.
+
+### Security
+- Programs on the server could relay mail to any address through port 25 without logging
+  in (`permit_mynetworks`), so a hacked site could send spam outside every limit. Relaying
+  now needs a login.
+
+### Fixed
+- DNS TXT records containing `;` were refused, so DMARC, TLS-RPT and similar records
+  could not be added in the DNS editor. TXT values are always quoted, so `;` is allowed
+  there now, and quotes and backslashes are refused.
+
 ## [v0.5.0] - 2026-11-30
 
 ### Security

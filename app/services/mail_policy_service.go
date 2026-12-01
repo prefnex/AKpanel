@@ -47,7 +47,8 @@ type MailRoute struct {
 // MailPolicyService owns everything that has to be reflected into Postfix policy files:
 // DKIM signing, SpamAssassin filtering and per-domain transport routing.
 type MailPolicyService struct {
-	mu sync.Mutex
+	mu             sync.Mutex
+	miltersChanged bool
 }
 
 var (
@@ -373,6 +374,19 @@ func (m *MailPolicyService) DKIMSigningActive(domain string) bool {
 
 // ---------------------------------------------------------------- milters
 
+// ApplyMilters sets the milter lists (used by the mail guard when its milter starts) and
+// reloads Postfix when they changed.
+func (m *MailPolicyService) ApplyMilters() {
+	m.mu.Lock()
+	m.miltersChanged = false
+	m.applyMiltersLocked()
+	changed := m.miltersChanged
+	m.mu.Unlock()
+	if changed {
+		runTimeout(10*time.Second, "systemctl", "reload", "postfix")
+	}
+}
+
 func (m *MailPolicyService) applyMiltersLocked() {
 	var milters []string
 	if _, err := os.Stat("/etc/opendkim/KeyTable"); err == nil {
@@ -387,8 +401,17 @@ func (m *MailPolicyService) applyMiltersLocked() {
 	}
 
 	joined := strings.Join(milters, ", ")
-	_ = exec.Command("postconf", "-e", "smtpd_milters = "+joined).Run()
-	_ = exec.Command("postconf", "-e", "non_smtpd_milters = "+joined).Run()
+	// The mail guard checks logged-in (outgoing) SMTP mail first; local submissions were
+	// already checked by the panel's sendmail wrapper, so non_smtpd_milters leave it out.
+	smtpd := milters
+	if guardMilterListening() {
+		smtpd = append([]string{guardMilterAddr}, milters...)
+	}
+	if postconfGet("smtpd_milters") != strings.Join(smtpd, ", ") || postconfGet("non_smtpd_milters") != joined {
+		_ = exec.Command("postconf", "-e", "smtpd_milters = "+strings.Join(smtpd, ", ")).Run()
+		_ = exec.Command("postconf", "-e", "non_smtpd_milters = "+joined).Run()
+		m.miltersChanged = true
+	}
 	_ = exec.Command("postconf", "-e", "milter_default_action = accept").Run()
 	_ = exec.Command("postconf", "-e", "milter_protocol = 6").Run()
 }

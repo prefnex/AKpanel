@@ -31,7 +31,14 @@ func ValidateDNSRecord(zoneDomain string, rec DNSRecord) error {
 	if rec.TTL != 0 && (rec.TTL < 60 || rec.TTL > 86400*30) {
 		return fmt.Errorf("TTL must be between 60 and 2592000 seconds")
 	}
-	if strings.ContainsAny(rec.Value, "\n\r;") || strings.Contains(rec.Value, "(") || strings.Contains(rec.Value, ")") {
+	if rec.Type == "TXT" {
+		// TXT values are always written between quotes, so ; ( ) are plain text there
+		// (DMARC, TLS-RPT and DKIM records need ;). A quote or backslash would end or
+		// escape the quoting.
+		if strings.ContainsAny(strings.Trim(rec.Value, `"`), "\n\r\"\\") {
+			return fmt.Errorf("record value contains forbidden characters")
+		}
+	} else if strings.ContainsAny(rec.Value, "\n\r;") || strings.Contains(rec.Value, "(") || strings.Contains(rec.Value, ")") {
 		return fmt.Errorf("record value contains forbidden characters")
 	}
 	if rec.Name != "@" && rec.Name != "*" && !dnsNameRe.MatchString(strings.TrimSuffix(rec.Name, ".")) {

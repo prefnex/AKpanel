@@ -6,7 +6,7 @@ import (
 )
 
 func TestDefaultSiteServices(t *testing.T) {
-	if got := DefaultSiteServices("alice", false); !reflect.DeepEqual(got, AllSiteServices) {
+	if got := DefaultSiteServices("alice", false); !reflect.DeepEqual(got, accountDefaultServices) {
 		t.Fatalf("account domain: %v", got)
 	}
 	if got := DefaultSiteServices("root", false); !reflect.DeepEqual(got, []SiteService{ServiceWebmail, ServiceMail}) {
