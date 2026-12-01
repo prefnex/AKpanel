@@ -2,7 +2,7 @@
 
 All notable changes to AKpanel are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [v0.6.0] - 2026-12-01
 
 ### Added
 - **Outgoing mail protection** (Email → Outgoing mail), to keep the server's mail out of
