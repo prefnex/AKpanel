@@ -71,7 +71,11 @@ export default function UsersManager({ showToast }) {
     autossl: true,
     create_mysql: true,
     want_ipv6: false,
+    node: 'auto',
   });
+  // Multi-server cluster (primary): accounts come from every server; new ones are placed.
+  const [clusterInfo, setClusterInfo] = useState({ on: false, warnings: [] });
+  const [placement, setPlacement] = useState([]);
 
   // Null until the server reports whether per-user IPv6 allocation is switched on.
   const [ipv6Offer, setIpv6Offer] = useState(null);
@@ -92,6 +96,7 @@ export default function UsersManager({ showToast }) {
       if (res.ok) {
         const json = await res.json();
         setUsers(json.data || []);
+        setClusterInfo({ on: !!json.cluster, warnings: json.warnings || [] });
       }
     } catch (e) {
       console.error(e);
@@ -99,6 +104,14 @@ export default function UsersManager({ showToast }) {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (!clusterInfo.on || !isCreateOpen) return;
+    fetch(`/api/cluster/placement?package_id=${encodeURIComponent(formData.package_id || '')}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => setPlacement(j?.data || []))
+      .catch(() => setPlacement([]));
+  }, [clusterInfo.on, isCreateOpen, formData.package_id]);
 
   const fetchIpv6Offer = async () => {
     try {
@@ -562,6 +575,12 @@ export default function UsersManager({ showToast }) {
         </div>
       </div>
 
+      {clusterInfo.warnings.length > 0 && (
+        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">
+          {clusterInfo.warnings.map((w) => <p key={w}>{w}</p>)}
+        </div>
+      )}
+
       {/* Accounts Table (Matching Screenshot 2 Columns) */}
       <Card className="bg-[#121215] border-zinc-800/80 rounded-3xl p-4 shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
@@ -570,6 +589,7 @@ export default function UsersManager({ showToast }) {
               <tr>
                 <th className="py-3 px-3">Username</th>
                 <th className="py-3 px-3">Domain</th>
+                {clusterInfo.on && <th className="py-3 px-3">Server</th>}
                 <th className="py-3 px-3">IP Address</th>
                 <th className="py-3 px-3">Email</th>
                 <th className="py-3 px-3">Setup Time</th>
@@ -583,7 +603,7 @@ export default function UsersManager({ showToast }) {
             <tbody className="divide-y divide-zinc-800/50">
               {filteredUsers.length === 0 ? (
                 <tr>
-                  <td colSpan="10" className="text-center py-10 text-zinc-500 font-sans">
+                  <td colSpan={clusterInfo.on ? 11 : 10} className="text-center py-10 text-zinc-500 font-sans">
                     No accounts match the selected filter.
                   </td>
                 </tr>
@@ -623,6 +643,12 @@ export default function UsersManager({ showToast }) {
                           <span className="text-zinc-500 font-mono">None</span>
                         )}
                       </td>
+                      {clusterInfo.on && (
+                        <td className="py-3 px-3">
+                          <span className={u.node_offline ? 'text-red-400' : 'text-zinc-300'}>{u.node_name || '—'}</span>
+                          {u.node_offline && <span className="block text-[10px] text-red-400">not answering</span>}
+                        </td>
+                      )}
 
                       {/* IP Address */}
                       <td className="py-3 px-3 font-mono text-zinc-400 text-[11px]">
@@ -859,6 +885,25 @@ export default function UsersManager({ showToast }) {
                 />
               </div>
             </div>
+
+            {clusterInfo.on && (
+              <div className="space-y-1">
+                <label className="font-bold text-zinc-300">Server:</label>
+                <select
+                  value={formData.node}
+                  onChange={(e) => setFormData(prev => ({ ...prev, node: e.target.value }))}
+                  className="w-full h-9 bg-zinc-950 border border-zinc-800 rounded-xl text-xs text-white px-3 focus:outline-none"
+                >
+                  <option value="auto">Automatic{placement[0]?.score > 0 ? ` (now: ${placement[0].name})` : ''}</option>
+                  {placement.map((c) => (
+                    <option key={c.id} value={c.id} disabled={!(c.score > 0)}>
+                      {c.name}{c.region ? ` · ${c.region}` : ''}{c.reason ? ` — ${c.reason}` : ''}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-zinc-500">Automatic picks the server with the most free disk and memory and the least load, by weight (Servers page). An account on another server uses that server's own IP.</p>
+              </div>
+            )}
 
             {/* Server IPs & Package Dropdown */}
             <div className="grid grid-cols-2 gap-3">

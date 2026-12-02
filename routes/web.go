@@ -60,6 +60,7 @@ func Web() {
 	registerPanelSecurityRoutes(controllers.NewPanelSecurityController())
 	registerSecurityCenterRoutes(controllers.NewSecurityCenterController())
 	registerMailGuardRoutes(controllers.NewMailGuardController())
+	registerClusterRoutes(controllers.NewClusterController())
 	registerFilesRoutes(filesController)
 	registerFirewallRoutes(securityController)
 	registerVarnishRoutes(varnishService)

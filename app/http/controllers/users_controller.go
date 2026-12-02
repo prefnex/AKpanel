@@ -1,7 +1,11 @@
 package controllers
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
+	"net/url"
 
 	goravelhttp "github.com/goravel/framework/contracts/http"
 
@@ -37,6 +41,7 @@ type CreateUserRequest struct {
 	AutoSSL        bool   `json:"autossl"`
 	CreateMySQL    bool   `json:"create_mysql"`
 	WantIPv6       bool   `json:"want_ipv6"`
+	UID            int    `json:"uid"` // set by the cluster primary
 }
 
 func (c *UsersController) buildPlan(req CreateUserRequest) *provisioning.UserProvisionPlan {
@@ -57,6 +62,7 @@ func (c *UsersController) buildPlan(req CreateUserRequest) *provisioning.UserPro
 		ProcessLimit:   req.ProcessLimit,
 		OpenFilesLimit: req.OpenFilesLimit,
 		InodeLimit:     req.InodeLimit,
+		UID:            req.UID,
 	}
 }
 
@@ -69,6 +75,14 @@ func (c *UsersController) Index(ctx goravelhttp.Context) goravelhttp.Response {
 		u.PasswordHash, u.Password = "", "" // never sent to the browser
 		out = append(out, userWithHealth{UserAccount: u, Issues: issues})
 	}
+	// A cluster primary lists the accounts of every server, each with its server.
+	if services.GetClusterConfig().Role == "primary" {
+		var rows []map[string]any
+		b, _ := json.Marshal(out)
+		_ = json.Unmarshal(b, &rows)
+		merged := services.MergeClusterUsers(rows)
+		return ctx.Response().Status(200).Json(goravelhttp.Json{"status": "success", "data": merged.Rows, "warnings": merged.Warnings, "cluster": true})
+	}
 	return ctx.Response().Status(200).Json(goravelhttp.Json{
 		"status": "success",
 		"data":   out,
@@ -77,6 +91,9 @@ func (c *UsersController) Index(ctx goravelhttp.Context) goravelhttp.Response {
 
 // Store provisions a new client user synchronously (legacy compatibility).
 func (c *UsersController) Store(ctx goravelhttp.Context) goravelhttp.Response {
+	if r, ok := nodeRefusesLocalCreate(ctx); ok {
+		return r
+	}
 	var req CreateUserRequest
 	if err := ctx.Request().Bind(&req); err != nil {
 		return ctx.Response().Status(400).Json(goravelhttp.Json{
@@ -107,6 +124,14 @@ func (c *UsersController) Store(ctx goravelhttp.Context) goravelhttp.Response {
 
 // Provision starts async user provisioning and returns a task_id immediately.
 func (c *UsersController) Provision(ctx goravelhttp.Context) goravelhttp.Response {
+	if r, ok := nodeRefusesLocalCreate(ctx); ok {
+		return r
+	}
+	if services.GetClusterConfig().Role == "primary" {
+		if r, ok := c.provisionInCluster(ctx); ok {
+			return r
+		}
+	}
 	var req CreateUserRequest
 	if err := ctx.Request().Bind(&req); err != nil {
 		return ctx.Response().Status(400).Json(goravelhttp.Json{
@@ -137,9 +162,52 @@ func (c *UsersController) Provision(ctx goravelhttp.Context) goravelhttp.Respons
 	})
 }
 
+// provisionInCluster places a new account on the best (or the chosen) server of the
+// cluster; it returns false when the account is to be created here.
+func (c *UsersController) provisionInCluster(ctx goravelhttp.Context) (goravelhttp.Response, bool) {
+	raw := requestBody(ctx)
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, false
+	}
+	username, _ := body["username"].(string)
+	domain, _ := body["main_domain"].(string)
+	pkg, _ := body["package_id"].(string)
+	want, _ := body["node"].(string)
+	fail := func(code int, err error) (goravelhttp.Response, bool) {
+		return ctx.Response().Status(code).Json(goravelhttp.Json{"status": "error", "message": err.Error()}), true
+	}
+	if err := services.ClusterNameTaken(username, domain); err != nil {
+		return fail(400, err)
+	}
+	target, err := services.ChooseServer(want, pkg)
+	if err != nil {
+		return fail(400, err)
+	}
+	// One UID for the account on every server (shared storage needs the same owner).
+	body["uid"] = services.AllocateClusterUID()
+	if target == services.ClusterLocalID {
+		b, _ := json.Marshal(body)
+		ctx.Request().Origin().Body = io.NopCloser(bytes.NewReader(b))
+		return nil, false
+	}
+	taskID, err := services.ProvisionOnNode(target, body)
+	if err != nil {
+		return fail(400, err)
+	}
+	return ctx.Response().Status(200).Json(goravelhttp.Json{"status": "success", "task_id": taskID, "node": target, "message": "User provisioning started"}), true
+}
+
 // ProvisionStatus returns progress for an async user provisioning task.
 func (c *UsersController) ProvisionStatus(ctx goravelhttp.Context) goravelhttp.Response {
 	taskID := ctx.Request().Input("task_id")
+	if node, real, ok := services.SplitClusterTask(taskID); ok {
+		status, body, err := services.NodePanelGet(node, "/api/users/provision/status", url.Values{"task_id": {real}})
+		if err != nil {
+			return ctx.Response().Status(502).Json(goravelhttp.Json{"status": "error", "message": err.Error()})
+		}
+		return ctx.Response().Status(status).Data("application/json", body)
+	}
 	if taskID == "" {
 		return ctx.Response().Status(400).Json(goravelhttp.Json{
 			"status":  "error",
@@ -180,6 +248,9 @@ func (c *UsersController) ActiveTasks(ctx goravelhttp.Context) goravelhttp.Respo
 
 // FixPermissions fixes file ownership and permissions for a user
 func (c *UsersController) FixPermissions(ctx goravelhttp.Context) goravelhttp.Response {
+	if r, ok := forwardToAccountServer(ctx); ok {
+		return r
+	}
 	username := ctx.Request().Input("username")
 	if username == "" {
 		return ctx.Response().Status(400).Json(goravelhttp.Json{
@@ -210,6 +281,9 @@ type userWithHealth struct {
 // Repair recreates an account's Linux user, home layout, PHP-FPM pool and vhosts from its
 // panel record (provisioning.RepairAccount). Files, databases and mail are left alone.
 func (c *UsersController) Repair(ctx goravelhttp.Context) goravelhttp.Response {
+	if r, ok := forwardToAccountServer(ctx); ok {
+		return r
+	}
 	username := ctx.Request().Input("username")
 	if username == "" {
 		return ctx.Response().Status(400).Json(goravelhttp.Json{"status": "error", "message": "Username is required"})
@@ -225,6 +299,9 @@ func (c *UsersController) Repair(ctx goravelhttp.Context) goravelhttp.Response {
 
 // ChangePackage updates package assignment
 func (c *UsersController) ChangePackage(ctx goravelhttp.Context) goravelhttp.Response {
+	if r, ok := forwardToAccountServer(ctx); ok {
+		return r
+	}
 	username := ctx.Request().Input("username")
 	packageID := ctx.Request().Input("package_id")
 
@@ -250,6 +327,9 @@ func (c *UsersController) ChangePackage(ctx goravelhttp.Context) goravelhttp.Res
 
 // Suspend suspends a client user
 func (c *UsersController) Suspend(ctx goravelhttp.Context) goravelhttp.Response {
+	if r, ok := forwardToAccountServer(ctx); ok {
+		return r
+	}
 	username := ctx.Request().Input("username")
 	reason := ctx.Request().Input("reason", "Administrative suspension")
 
@@ -275,6 +355,9 @@ func (c *UsersController) Suspend(ctx goravelhttp.Context) goravelhttp.Response 
 
 // Unsuspend unsuspends a client user
 func (c *UsersController) Unsuspend(ctx goravelhttp.Context) goravelhttp.Response {
+	if r, ok := forwardToAccountServer(ctx); ok {
+		return r
+	}
 	username := ctx.Request().Input("username")
 	if username == "" {
 		return ctx.Response().Status(400).Json(goravelhttp.Json{
@@ -298,6 +381,9 @@ func (c *UsersController) Unsuspend(ctx goravelhttp.Context) goravelhttp.Respons
 
 // ResetPassword updates a user's Linux system password
 func (c *UsersController) ResetPassword(ctx goravelhttp.Context) goravelhttp.Response {
+	if r, ok := forwardToAccountServer(ctx); ok {
+		return r
+	}
 	username := ctx.Request().Input("username")
 	newPassword := ctx.Request().Input("password")
 
@@ -323,6 +409,9 @@ func (c *UsersController) ResetPassword(ctx goravelhttp.Context) goravelhttp.Res
 
 // Update modifies user account settings, packages, quotas, IP, and shell access
 func (c *UsersController) Update(ctx goravelhttp.Context) goravelhttp.Response {
+	if r, ok := forwardToAccountServer(ctx); ok {
+		return r
+	}
 	username := ctx.Request().Input("username")
 	if username == "" {
 		return ctx.Response().Status(400).Json(goravelhttp.Json{
@@ -356,6 +445,9 @@ func (c *UsersController) Update(ctx goravelhttp.Context) goravelhttp.Response {
 
 // Destroy removes a user account
 func (c *UsersController) Destroy(ctx goravelhttp.Context) goravelhttp.Response {
+	if r, ok := forwardToAccountServer(ctx); ok {
+		return r
+	}
 	username := ctx.Request().Input("username")
 	if username == "" {
 		return ctx.Response().Status(400).Json(goravelhttp.Json{
@@ -380,6 +472,9 @@ func (c *UsersController) Destroy(ctx goravelhttp.Context) goravelhttp.Response 
 // Limits returns an account's own overrides, its package's values, what is in force and
 // live usage (GET /api/users/limits?username=).
 func (c *UsersController) Limits(ctx goravelhttp.Context) goravelhttp.Response {
+	if r, ok := forwardToAccountServer(ctx); ok {
+		return r
+	}
 	username := ctx.Request().Input("username")
 	u, err := c.userAccountService.GetUser(username)
 	if err != nil {
@@ -404,6 +499,9 @@ func (c *UsersController) Limits(ctx goravelhttp.Context) goravelhttp.Response {
 
 // Recheck measures an account's usage now and applies limit suspensions (POST).
 func (c *UsersController) Recheck(ctx goravelhttp.Context) goravelhttp.Response {
+	if r, ok := forwardToAccountServer(ctx); ok {
+		return r
+	}
 	username := ctx.Request().Input("username")
 	if _, err := c.userAccountService.GetUser(username); err != nil {
 		return ctx.Response().Status(404).Json(goravelhttp.Json{"status": "error", "message": err.Error()})

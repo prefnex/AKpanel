@@ -2,6 +2,80 @@
 
 All notable changes to AKpanel are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Multi-server cluster, phase 1** (Overview → Servers), the base for spreading accounts
+  across servers:
+  - Any server can start a cluster as its primary. Other AKpanel servers join with a
+    one-time join code, which is valid for an hour and only from the IP it was made for.
+  - The code also pins the cluster's certificate authority, so a server only joins the
+    real primary.
+  - Servers talk only over mutual TLS on port 2090, with certificates from the cluster's
+    own CA. Only the primary may command a node. The firewall opens the port to the
+    cluster's servers only.
+  - The primary checks every server every 30 seconds: load, memory, disk, accounts, PHP
+    versions and services. It shows each server's status, region and weight, and whether
+    it takes new accounts.
+  - Servers can be removed from the primary or leave on their own. A primary with no
+    servers left can dissolve the cluster.
+- **Multi-server cluster, phase 2: accounts spread across servers.**
+  - New accounts go to the best server automatically: the most free disk and memory and
+    the least load, scaled by each server's weight. They can also go to a server you choose
+    (Users → New account → Server).
+  - A package can be tied to a region (*Server region*). The primary can keep itself out
+    of the list ("Hosts accounts itself").
+  - The primary's Users page lists the accounts of every server, with a Server column.
+    Every action (limits, package, suspend, password, repair, delete) runs on the
+    account's own server, forwarded over the cluster channel to an allow-listed set of
+    account endpoints.
+  - Packages are copied to a server before it gets an account. Usernames and main domains
+    are unique across the whole cluster.
+  - An offline server's accounts are listed from the last known list, with a warning.
+  - On a node, accounts can only be created from the primary.
+  - A customer who signs in on the primary is sent to their own server's panel. The redirect
+    happens only after that server confirmed the password, so the primary never reveals
+    which accounts exist.
+
+- **Multi-server cluster: DNS replication.**
+  - Every server masters the zones of its own accounts and serves all the others as a
+    secondary. Zone transfers are signed with a cluster-wide TSIG key (unsigned transfers
+    are refused), and masters notify the others, so a change shows up everywhere within
+    seconds.
+  - Any server of the cluster can be a nameserver for any domain, and zones keep answering
+    while the server that owns them is down.
+  - The primary builds the zone catalog every 30 seconds and pushes it with the key and
+    the list of servers. A config that fails `named-checkconf` is rolled back.
+  - Removed accounts and servers drop out of every server. A server that leaves goes back
+    to its standalone DNS settings.
+  - The Servers page shows zones per server and zones hosted on two servers, with
+    "Sync DNS now".
+
+- **High-availability groups, foundations** (Servers → High availability). A group is a
+  set of servers that will serve the same websites with exactly the same data.
+  - Each group has at least two web servers in one region and a data server.
+  - **Files:** JuiceFS on S3-compatible object storage (AWS S3, R2, Wasabi, MinIO), or
+    GlusterFS on the members.
+  - **Databases:** Galera (every server writes; three or more servers), or a primary with
+    replicas (writes on the data server).
+  - The rules are enforced when a group is saved. Bucket keys are stored separately and
+    never shown again.
+  - Readiness checks per server: online, same PHP versions, web profile and panel
+    version, FUSE, disk for the local cache, one region, and an odd number of Galera
+    servers.
+  - Building a group comes next: storage, database cluster, shared sessions and DNS
+    failover.
+- **Server roles:** web, database, storage, mail and DNS, set per server. New accounts
+  are only placed on servers with the web role.
+- **One UID per account across the cluster:** the primary hands out account UIDs and
+  GIDs from 20000 up, free on every server, so files on shared storage keep the same
+  owner on every server.
+
+### Fixed
+- The DNS cluster list shipped a made-up example server with a fixed secret, and "sync"
+  only marked servers online without copying anything. The example entry is removed on
+  upgrade, and sync no longer pretends. Zone replication comes with the server cluster.
+
 ## [v0.6.0] - 2026-12-01
 
 ### Added

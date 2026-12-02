@@ -38,15 +38,24 @@ func ensureBindZonesDir() {
 }
 
 // bindZoneBlock is the named.conf.local stanza of a zone the panel serves.
+// In a server cluster (cluster_dns.go) the other servers are secondaries: they may
+// transfer the zone with the cluster key and are notified of every change.
 func bindZoneBlock(domainName, zoneFile string) string {
+	transfer := "allow-transfer { none; };"
+	if clusterDNSActive() {
+		transfer = `allow-transfer { key "` + clusterDNSKeyName + `"; };`
+		if clusterDNSPeersConfigured() {
+			transfer += "\n    also-notify { " + clusterDNSPeerList + "; };"
+		}
+	}
 	return fmt.Sprintf(`zone "%s" {
     type master;
     file "%s";
-    allow-transfer { none; };
+    %s
     allow-update { key "akpanel-acme"; };
     allow-query { any; };
 };
-`, domainName, zoneFile)
+`, domainName, zoneFile, transfer)
 }
 
 // findBindZoneBlock returns the byte range of `zone "<domain>" { … };` in conf, including

@@ -1,14 +1,17 @@
 import {
   LayoutDashboard, Users, Package, Globe, Network, Mail, Server, ShieldCheck, Code2,
   Database, FolderTree, SquareTerminal, Flame, Settings, LayoutTemplate, GitBranch, ArchiveRestore,
-  Boxes, ShieldHalf, KeyRound, ScanSearch, Wrench,
+  Boxes, ShieldHalf, KeyRound, ScanSearch, Wrench, ServerCog,
 } from 'lucide-react';
 
 // Single source of truth for admin navigation: sidebar, breadcrumbs and ⌘K palette.
 export const adminNav = [
   {
     label: 'Overview',
-    items: [{ title: 'Dashboard', url: '/', icon: LayoutDashboard }],
+    items: [
+      { title: 'Dashboard', url: '/', icon: LayoutDashboard },
+      { title: 'Servers', url: '/servers', icon: ServerCog },
+    ],
   },
   {
     label: 'Accounts',

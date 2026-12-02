@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -179,6 +180,20 @@ func (s *CreateLinuxUserStep) Execute(ctx context.Context, plan *UserProvisionPl
 		shell = "/usr/local/bin/akpanel-ssh-shell"
 	}
 
+	if plan.UID > 0 && exec.Command("id", plan.Username).Run() != nil {
+		// The cluster's UID: the same number on every server (shared storage).
+		if services.UIDTaken(plan.UID) {
+			return fmt.Errorf("UID %d is already used on this server", plan.UID)
+		}
+		if out, err := exec.Command("groupadd", "-g", strconv.Itoa(plan.UID), plan.Username).CombinedOutput(); err != nil {
+			return fmt.Errorf("groupadd failed: %s", strings.TrimSpace(string(out)))
+		}
+		if out, err := exec.Command("useradd", "-m", "-d", plan.HomeDir, "-s", shell, "-u", strconv.Itoa(plan.UID), "-g", plan.Username, plan.Username).CombinedOutput(); err != nil {
+			_ = exec.Command("groupdel", plan.Username).Run()
+			return fmt.Errorf("useradd failed: %s", strings.TrimSpace(string(out)))
+		}
+		s.created = true
+	}
 	_ = exec.Command("groupadd", "-f", plan.Username).Run()
 	if exec.Command("id", plan.Username).Run() != nil {
 		if err := exec.Command("useradd", "-m", "-d", plan.HomeDir, "-s", shell, "-g", plan.Username, plan.Username).Run(); err != nil {

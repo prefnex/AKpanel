@@ -264,7 +264,11 @@ func startPanelListener(addr string, port string, scope string, targetURL string
 	}
 }
 
+// Version is set at build time (-X main.Version=vX.Y.Z).
+var Version = "dev"
+
 func main() {
+	services.PanelVersion = Version
 	if len(os.Args) > 1 && os.Args[1] == "--security-reset" {
 		// Lockout recovery: turns off the admin IP allowlist and root two-factor sign-in.
 		if err := services.ResetAdminAccessSecurity(); err != nil {

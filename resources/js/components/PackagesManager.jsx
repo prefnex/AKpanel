@@ -442,6 +442,16 @@ export default function PackagesManager({ showToast }) {
               </div>
 
               <div className="space-y-1">
+                <label className="font-bold text-zinc-300" title="Multi-server cluster: new accounts of this package go to servers of this region (as named on the Servers page). Empty = any server.">Server region:</label>
+                <Input
+                  value={formData.cluster_region || ''}
+                  onChange={(e) => setFormData(prev => ({ ...prev, cluster_region: e.target.value }))}
+                  placeholder="any"
+                  className="bg-zinc-950 border-zinc-800 rounded-xl text-xs font-mono text-white"
+                />
+              </div>
+
+              <div className="space-y-1">
                 <label className="font-bold text-zinc-300" title="Recipients an hour over SMTP and PHP mail(). 0 = server default (Email → Outgoing mail), -1 = no limit.">Outgoing mail / hour:</label>
                 <Input
                   type="number"

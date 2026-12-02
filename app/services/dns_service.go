@@ -407,19 +407,25 @@ _dmarc IN TXT "v=DMARC1; p=none; rua=mailto:dmarc@%domain%"
 }
 
 func (s *DNSService) initDefaultCluster() {
-	if _, err := os.Stat(s.clusterPath); os.IsNotExist(err) {
-		defaults := []DNSClusterNode{
-			{
-				ID:        "node_slave1",
-				Name:      "Secondary Slave DNS Node (Frankfurt)",
-				IP:        "198.51.100.12",
-				SecretKey: "ak_cluster_secret_token_1",
-				Status:    "Online",
-				LastSync:  time.Now().Format("2006-01-02 15:04:05"),
-			},
+	// Older releases wrote a made-up example node with a fixed secret here; drop it.
+	b, err := os.ReadFile(s.clusterPath)
+	if err != nil {
+		return
+	}
+	var nodes []DNSClusterNode
+	if json.Unmarshal(b, &nodes) != nil {
+		return
+	}
+	kept := nodes[:0]
+	for _, n := range nodes {
+		if n.SecretKey == "ak_cluster_secret_token_1" || n.IP == "198.51.100.12" {
+			continue
 		}
-		bytes, _ := json.MarshalIndent(defaults, "", "  ")
-		_ = os.WriteFile(s.clusterPath, bytes, 0644)
+		kept = append(kept, n)
+	}
+	if len(kept) != len(nodes) {
+		out, _ := json.MarshalIndent(kept, "", "  ")
+		_ = os.WriteFile(s.clusterPath, out, 0600)
 	}
 }
 
@@ -1144,19 +1150,9 @@ func (s *DNSService) DeleteClusterNode(id string) error {
 
 // SyncCluster synchronizes all zones with remote slave nodes
 func (s *DNSService) SyncCluster() (int, error) {
-	nodes := s.ListClusterNodes()
-	zones, _ := s.readZones()
-
-	s.mu.Lock()
-	for i := range nodes {
-		nodes[i].LastSync = time.Now().Format("2006-01-02 15:04:05")
-		nodes[i].Status = "Online"
-	}
-	bytes, _ := json.MarshalIndent(nodes, "", "  ")
-	_ = os.WriteFile(s.clusterPath, bytes, 0644)
-	s.mu.Unlock()
-
-	return len(zones), nil
+	// This never replicated anything (it only marked nodes online). Zone replication
+	// between servers comes with the server cluster (Servers page).
+	return 0, fmt.Errorf("DNS replication runs through the server cluster (Servers page); this list is not used")
 }
 
 // GetBindLogs returns named logs

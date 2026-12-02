@@ -132,6 +132,12 @@ func RepairOnBoot() {
 		name string
 		run  func()
 	}{
+		// First: the multi-server cluster listener (port 2090, mutual TLS) when this server is in one.
+		{"cluster", func() {
+			if err := StartClusterServer(); err != nil {
+				log.Printf("⚠️ [AKpanel] cluster: %v", err)
+			}
+		}},
 		{"panel file permissions", HardenPanelFilePermissions},
 		{"php cli default", func() { NewPHPManagerService().EnsureCLIDefault() }},
 		{"account php cli", SyncAccountCLIVersions},

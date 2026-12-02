@@ -25,6 +25,7 @@ type HostingPackage struct {
 	SubDomains        int    `json:"sub_domains"`        // Max Subdomains
 	ParkedDomains     int    `json:"parked_domains"`     // Max Parked Domains
 	AddonDomains      int    `json:"addon_domains"`      // Max Addon Domains
+	ClusterRegion     string `json:"cluster_region"`     // multi-server: new accounts go to servers of this region ("" = any)
 	HourlyEmails      int    `json:"hourly_emails"`      // Outgoing mail recipients an hour, enforced by the mail guard (0 = server default, -1 = no limit)
 	CgroupsPolicy     string `json:"cgroups_policy"`     // None policy, Standard, High-Perf
 	Nproc             int    `json:"nproc"`              // Process limit (ulimit nproc)

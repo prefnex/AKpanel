@@ -28,6 +28,9 @@ type UserProvisionPlan struct {
 	// Overrides are the account's own limits (0 = package, -1 = unlimited); the legacy
 	// process/inode/open-file fields above are resolved from the package and ignored on input.
 	Overrides *services.LimitOverrides `json:"overrides,omitempty"`
+	// UID is the account's numeric user and group id when the cluster primary chose it
+	// (the same on every server); 0 lets useradd pick.
+	UID int `json:"uid,omitempty"`
 
 	// Resolved at runtime
 	HomeDir    string `json:"home_dir"`

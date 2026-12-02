@@ -114,6 +114,12 @@ func (c *ClientController) Login(ctx http.Context) http.Response {
 
 	ua := ctx.Request().Header("User-Agent", "")
 	if authenticatedUser == nil {
+		// Cluster primary: the account may live on another server, which checks the
+		// password; then the browser is sent to that server's panel.
+		if url, ok := services.ClientLoginElsewhere(req.Username, req.Password); ok {
+			return ctx.Response().Status(409).Json(http.Json{"status": false, "redirect": url,
+				"message": "Your account is on another server: taking you to its panel. Sign in there."})
+		}
 		limiter.Fail("client", ip, req.Username)
 		services.RecordLogin(services.LoginEvent{Scope: "client", User: req.Username, IP: ip, UserAgent: ua, Reason: "wrong password"})
 		return ctx.Response().Status(401).Json(http.Json{

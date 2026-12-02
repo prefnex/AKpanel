@@ -206,7 +206,14 @@ export default function ClientApp() {
         usernameLabel="Account username"
         usernamePlaceholder="e.g. client1"
         onSubmit={async ({ username, password, otp }) => {
-          const data = await api.post('/api/client/auth/login', { username, password, otp });
+          let data;
+          try {
+            data = await api.post('/api/client/auth/login', { username, password, otp });
+          } catch (e) {
+            // A cluster primary sends accounts that live on another server to that server's panel.
+            if (e.body?.redirect && /^https:\/\//.test(e.body.redirect)) { window.location.href = e.body.redirect; return; }
+            throw e;
+          }
           TOKEN_KEYS.forEach((k) => localStorage.setItem(k, data.token));
           USER_KEYS.forEach((k) => localStorage.setItem(k, JSON.stringify(data.user)));
           setUser(data.user);

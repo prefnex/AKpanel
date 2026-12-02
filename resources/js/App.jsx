@@ -52,6 +52,7 @@ const EmailManager = lazy(() => import('./components/EmailManager'));
 const IPManager = lazy(() => import('./components/IPManager'));
 const ServerSettingsManager = lazy(() => import('./components/ServerSettingsManager'));
 const SSLManager = lazy(() => import('./components/SSLManager'));
+const ServersPage = lazy(() => import('./components/cluster/ServersPage'));
 const OutgoingMailPage = lazy(() => import('./components/mail/OutgoingMailPage'));
 const SecurityCenterPage = lazy(() => import('./components/security/SecurityCenterPage'));
 const PanelAccessPage = lazy(() => import('./components/security/PanelAccessPage'));
@@ -241,6 +242,7 @@ export default function App() {
           <Route path="/dns/security" element={legacy(<DNSSECPage showToast={showToast} />)} />
           <Route path="/dns/sync" element={legacy(<DNSClusterPage showToast={showToast} />)} />
 
+          <Route path="/servers" element={<ServersPage />} />
           <Route path="/emails/outgoing" element={<OutgoingMailPage />} />
           <Route path="/emails" element={legacy(<EmailManager showToast={showToast} />)} />
           <Route path="/emails/*" element={legacy(<EmailManager showToast={showToast} />)} />
