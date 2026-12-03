@@ -4,6 +4,30 @@ All notable changes to AKpanel are listed here. Versions follow [Semantic Versio
 
 ## [Unreleased]
 
+## [v0.8.0] - 2026-12-03
+
+### Added
+- **Notifications** (Server → Notifications): the server tells you what happens, by e-mail
+  and Telegram.
+  - E-mail goes to the contact address (the same admin e-mail as in Server settings) and up
+    to 10 more. It is sent as high priority (`X-Priority: 1`, `Importance: High`), as text and
+    HTML.
+  - Every message is followed until the recipient's mail server accepts it: the page shows
+    delivered, retrying or bounced, with the server's answer. If mail does not get through and
+    Telegram is on, Telegram says so.
+  - Optional SMTP relay (your provider, SES, Brevo, Mailgun…) for servers whose own mail is
+    filtered or whose port 25 is blocked. The password never leaves the server and is never
+    sent without TLS.
+  - Telegram: paste a bot token, send /start to the bot, press *Find* to pick the chat.
+  - Events, each can be switched off: a new release, an update starting, finished, failed
+    or rolled back, cluster servers updated, a root sign-in to the server panel, sign-ins
+    blocked after wrong passwords, a failed backup, a disk 90% full, a cluster server that
+    stops answering. *Send test* checks the whole path.
+
+### Changed
+- New releases are checked every **5 minutes** (was 6 hours), with conditional requests so
+  GitHub's rate limit is not used up. Each new release is announced once.
+
 ## [v0.7.1] - 2026-12-03
 
 ### Fixed
