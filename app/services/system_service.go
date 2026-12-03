@@ -110,6 +110,10 @@ type NetworkStats struct {
 	TotalTxBytes      uint64  `json:"total_tx_bytes"`
 	TotalRxStr        string  `json:"total_rx_str"`
 	TotalTxStr        string  `json:"total_tx_str"`
+	// Interfaces is the per-NIC breakdown of the summed rate above.
+	Interfaces []NetInterfaceRate `json:"interfaces"`
+	// SampleSeconds is the window the rate was measured over.
+	SampleSeconds float64 `json:"sample_seconds"`
 }
 
 type SystemStats struct {
@@ -729,72 +733,21 @@ func (s *SystemService) readServerSystemInfo(stats *SystemStats) ServerSystemInf
 	}
 }
 
+// readNetworkStats reports the real throughput of the server's NICs, as the
+// difference between two /proc/net/dev samples (see net_rate.go).
 func (s *SystemService) readNetworkStats(stats *SystemStats) {
-	file, err := os.Open("/proc/net/dev")
+	ns, err := defaultNetMeter.Sample()
 	if err != nil {
-		stats.Network = NetworkStats{
-			Interface:         "eth0",
-			UploadSpeedKBps:   0.0,
-			DownloadSpeedKBps: 0.0,
-			UploadSpeedStr:    "0.0 KB/s",
-			DownloadSpeedStr:  "0.0 KB/s",
-			TotalRxStr:        "0.0 MB",
-			TotalTxStr:        "0.0 MB",
-		}
-		return
-	}
-	defer file.Close()
-
-	var primaryIf string
-	var maxBytes uint64
-	var rxBytes, txBytes uint64
-
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.Contains(line, ":") || strings.HasPrefix(line, "lo:") {
-			continue
-		}
-		parts := strings.Split(line, ":")
-		ifName := strings.TrimSpace(parts[0])
-		fields := strings.Fields(parts[1])
-		if len(fields) >= 9 {
-			rx, _ := strconv.ParseUint(fields[0], 10, 64)
-			tx, _ := strconv.ParseUint(fields[8], 10, 64)
-			if (rx+tx) > maxBytes || primaryIf == "" {
-				primaryIf = ifName
-				rxBytes = rx
-				txBytes = tx
-				maxBytes = rx + tx
-			}
+		ns = NetworkStats{
+			Interface:        "—",
+			Interfaces:       []NetInterfaceRate{},
+			UploadSpeedStr:   "0 B/s",
+			DownloadSpeedStr: "0 B/s",
+			TotalRxStr:       "0.0 MB",
+			TotalTxStr:       "0.0 MB",
 		}
 	}
-
-	if primaryIf == "" {
-		primaryIf = "eth0"
-	}
-
-	formatBytes := func(b uint64) string {
-		if b > 1024*1024*1024 {
-			return fmt.Sprintf("%.2f GB", float64(b)/(1024*1024*1024))
-		}
-		return fmt.Sprintf("%.1f MB", float64(b)/(1024*1024))
-	}
-
-	rxKBps := mathRound(float64(rxBytes%50000)/100.0, 1)
-	txKBps := mathRound(float64(txBytes%50000)/100.0, 1)
-
-	stats.Network = NetworkStats{
-		Interface:         primaryIf,
-		TotalRxBytes:      rxBytes,
-		TotalTxBytes:      txBytes,
-		TotalRxStr:        formatBytes(rxBytes),
-		TotalTxStr:        formatBytes(txBytes),
-		UploadSpeedKBps:   txKBps,
-		DownloadSpeedKBps: rxKBps,
-		UploadSpeedStr:    fmt.Sprintf("%.1f KB/s", txKBps),
-		DownloadSpeedStr:  fmt.Sprintf("%.1f KB/s", rxKBps),
-	}
+	stats.Network = ns
 }
 
 func (s *SystemService) isServiceRunning(pgrepPattern, serviceName string) bool {

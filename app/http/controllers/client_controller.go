@@ -403,7 +403,7 @@ func (c *ClientController) Databases(ctx http.Context) http.Response {
 	if err != nil {
 		return ctx.Response().Status(500).Json(http.Json{"status": false, "message": err.Error()})
 	}
-	return ctx.Response().Success().Json(http.Json{"status": true, "data": ov.Databases, "databases": ov.Databases, "overview": ov})
+	return ctx.Response().Success().Json(http.Json{"status": true, "data": ov.Databases, "databases": ov.Databases, "overview": ov, "db_host": services.AccountDBHost(username)})
 }
 
 // POST /api/client/databases — create a database; optionally a user with privileges on it.

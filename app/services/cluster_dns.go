@@ -37,22 +37,30 @@ const (
 
 // ClusterDNSPlan is what one server needs to serve the cluster's zones.
 type ClusterDNSPlan struct {
-	Key     string            `json:"key"`     // TSIG secret (base64)
-	Peers   []string          `json:"peers"`   // IPs of the other servers
-	Catalog map[string]string `json:"catalog"` // zone → IP of the server that masters it
+	Key     string            `json:"key"`           // TSIG secret (base64)
+	Peers   []string          `json:"peers"`         // IPs of the other servers
+	Catalog map[string]string `json:"catalog"`       // zone → IP of the server that masters it
+	Geo     *GeoDNSPlan       `json:"geo,omitempty"` // location views for GeoDNS groups (cluster_geodns.go)
+	// Hidden: dedicated DNS servers are set and this server is not one of them; it only
+	// masters its own zones for them (cluster_dns_servers.go). Peers are then the DNS servers.
+	Hidden bool `json:"hidden,omitempty"`
 }
 
 // ClusterDNSStatus is shown on the Servers page.
 type ClusterDNSStatus struct {
-	Active     bool      `json:"active"`
-	Zones      int       `json:"zones"`       // zones in the cluster catalog
-	Local      int       `json:"local"`       // zones this server masters
-	Secondary  int       `json:"secondary"`   // zones served here as a secondary
-	Conflicts  []string  `json:"conflicts"`   // zones mastered by two servers
-	LastApply  int64     `json:"last_apply"`  // unix time
-	LastError  string    `json:"last_error"`  // last failure applying the plan
-	PerServer  []DNSPeer `json:"per_server"`  // primary only
-	NotSyncing []string  `json:"not_syncing"` // secondaries here whose serial lags (sample)
+	Active     bool         `json:"active"`
+	Zones      int          `json:"zones"`       // zones in the cluster catalog
+	Local      int          `json:"local"`       // zones this server masters
+	Secondary  int          `json:"secondary"`   // zones served here as a secondary
+	Conflicts  []string     `json:"conflicts"`   // zones mastered by two servers
+	LastApply  int64        `json:"last_apply"`  // unix time
+	LastError  string       `json:"last_error"`  // last failure applying the plan
+	PerServer  []DNSPeer    `json:"per_server"`  // primary only
+	NotSyncing []string     `json:"not_syncing"` // secondaries here whose serial lags (sample)
+	Geo        GeoDNSStatus `json:"geo"`
+	Hidden     bool         `json:"hidden"`  // this server is a hidden primary (not a public nameserver)
+	Servers    []string     `json:"servers"` // primary: the chosen DNS servers' IDs (empty = every server)
+	NSIPs      []string     `json:"ns_ips"`  // primary: where ns1/ns2 point when DNS servers are chosen
 }
 
 // DNSPeer is one server's part of the catalog.
@@ -127,7 +135,7 @@ func clusterDNSActive() bool {
 
 // clusterDNSPeersConfigured reports whether the peer list exists in the cluster file.
 func clusterDNSPeersConfigured() bool {
-	b, err := os.ReadFile(clusterDNSConf)
+	b, err := os.ReadFile(clusterDNSKeysConf)
 	return err == nil && strings.Contains(string(b), "primaries "+clusterDNSPeerList)
 }
 
@@ -135,10 +143,11 @@ func validZoneName(z string) bool {
 	return z != "" && len(z) <= 253 && ValidateDomainName(z) == nil
 }
 
-// renderClusterDNSConf is /etc/bind/named.conf.akpanel-cluster for a plan.
-func renderClusterDNSConf(p ClusterDNSPlan, local map[string]bool) (string, int) {
+// renderClusterDNSKeys is /etc/bind/named.conf.akpanel-cluster-keys: the TSIG key and
+// the peer list, included at the top level of named.conf (a view may not hold them).
+func renderClusterDNSKeys(p ClusterDNSPlan) string {
 	var b strings.Builder
-	b.WriteString("# Managed by AKpanel (server cluster): zone replication. Edits are overwritten.\n")
+	b.WriteString("# Managed by AKpanel (server cluster): replication key and peers. Edits are overwritten.\n")
 	fmt.Fprintf(&b, "key \"%s\" {\n    algorithm hmac-sha256;\n    secret \"%s\";\n};\n", clusterDNSKeyName, p.Key)
 	if len(p.Peers) > 0 {
 		fmt.Fprintf(&b, "primaries %s {\n", clusterDNSPeerList)
@@ -147,6 +156,14 @@ func renderClusterDNSConf(p ClusterDNSPlan, local map[string]bool) (string, int)
 		}
 		b.WriteString("};\n")
 	}
+	return b.String()
+}
+
+// renderClusterDNSConf is /etc/bind/named.conf.akpanel-cluster for a plan: the zones
+// this server serves as a secondary.
+func renderClusterDNSConf(p ClusterDNSPlan, local map[string]bool) (string, int) {
+	var b strings.Builder
+	b.WriteString("# Managed by AKpanel (server cluster): zone replication. Edits are overwritten.\n")
 	zones := make([]string, 0, len(p.Catalog))
 	for z := range p.Catalog {
 		zones = append(zones, z)
@@ -197,6 +214,15 @@ func ApplyClusterDNS(p ClusterDNSPlan) error {
 	if len(p.Key) < 40 {
 		return fmt.Errorf("no replication key")
 	}
+	// The key and the peers are written into named.conf: accept only what they can be.
+	if strings.ContainsAny(p.Key, "\"\\;{}\n\r \t") {
+		return fmt.Errorf("bad replication key")
+	}
+	for _, ip := range p.Peers {
+		if net.ParseIP(ip) == nil {
+			return fmt.Errorf("bad peer address %q", ip)
+		}
+	}
 	clusterDNSMu.Lock()
 	defer clusterDNSMu.Unlock()
 	local := map[string]bool{}
@@ -205,20 +231,20 @@ func ApplyClusterDNS(p ClusterDNSPlan) error {
 	}
 	body, secondaries := renderClusterDNSConf(p, local)
 	prevConf, prevErr := os.ReadFile(clusterDNSConf)
+	prevKeys, prevKeysErr := os.ReadFile(clusterDNSKeysConf)
 	prevLocal, _ := os.ReadFile(namedLocalConf)
+	prevNamed, _ := os.ReadFile(namedConfPath)
 	// named writes the transferred zones here (MkdirAll's mode is cut by the umask).
 	_ = os.MkdirAll(clusterSecondaries, 0o2775)
 	if g, err := userGroupID("bind"); err == nil {
 		_ = os.Chown(clusterSecondaries, 0, g)
 	}
 	_ = os.Chmod(clusterSecondaries, 0o2775)
+	changedKeys := writeIfChanged(clusterDNSKeysConf, renderClusterDNSKeys(p), 0o640)
 	changedFile := writeIfChanged(clusterDNSConf, body, 0o640)
 	if g, err := userGroupID("bind"); err == nil {
 		_ = os.Chown(clusterDNSConf, 0, g)
-	}
-	changedInclude, err := ensureClusterInclude(true)
-	if err != nil {
-		return err
+		_ = os.Chown(clusterDNSKeysConf, 0, g)
 	}
 	restore := func() {
 		if prevErr == nil {
@@ -226,8 +252,26 @@ func ApplyClusterDNS(p ClusterDNSPlan) error {
 		} else {
 			_ = os.Remove(clusterDNSConf)
 		}
+		if prevKeysErr == nil {
+			_ = os.WriteFile(clusterDNSKeysConf, prevKeys, 0o640)
+		} else {
+			_ = os.Remove(clusterDNSKeysConf)
+		}
 		_ = os.WriteFile(namedLocalConf, prevLocal, 0o644)
+		_ = os.WriteFile(namedConfPath, prevNamed, 0o644)
 	}
+	changedKeysInclude, err := setClusterKeysInclude(true)
+	if err != nil {
+		restore()
+		return err
+	}
+	changedInclude, err := ensureClusterInclude(true)
+	if err != nil {
+		restore()
+		return err
+	}
+	// GeoDNS views (or their removal). A failure leaves GeoDNS off, not the cluster's DNS.
+	geoReload, geoErr := prepareGeoDNS(p.Geo, p.Peers)
 	// Master stanzas follow (allow signed transfers, notify the peers).
 	fixed, err := NewDNSService().RepairBindStanzas()
 	if err != nil {
@@ -235,12 +279,27 @@ func ApplyClusterDNS(p ClusterDNSPlan) error {
 		_, _ = NewDNSService().RepairBindStanzas()
 		return err
 	}
-	if out, err := exec.Command("named-checkconf").CombinedOutput(); err != nil {
+	refreshGeoViews() // RepairBindStanzas may have added zones
+	out, err := exec.Command("named-checkconf").CombinedOutput()
+	if err != nil && geoViewsActive() {
+		// Try again without the views before giving up on the whole plan.
+		geoErr = fmt.Errorf("named-checkconf with GeoDNS views: %s", strings.TrimSpace(string(out)))
+		geoMu.Lock()
+		_ = disableGeoViewsLocked()
+		geoLastErr = geoErr.Error()
+		geoMu.Unlock()
+		geoReload = true
+		out, err = exec.Command("named-checkconf").CombinedOutput()
+	}
+	if err != nil {
 		restore()
 		_, _ = NewDNSService().RepairBindStanzas()
 		return fmt.Errorf("named-checkconf: %s", strings.TrimSpace(string(out)))
 	}
-	if (changedFile || changedInclude) && fixed == 0 {
+	if geoErr != nil {
+		log.Printf("⚠️ [AKpanel] GeoDNS: %v", geoErr)
+	}
+	if (changedFile || changedKeys || changedInclude || changedKeysInclude || geoReload) && fixed == 0 {
 		// RepairBindStanzas restarts named itself when it changed stanzas.
 		if err := rndc("reconfig"); err != nil {
 			_ = restartNamed()
@@ -253,6 +312,7 @@ func ApplyClusterDNS(p ClusterDNSPlan) error {
 	clusterDNSState.Secondary = secondaries
 	clusterDNSState.LastApply = time.Now().Unix()
 	clusterDNSState.LastError = ""
+	clusterDNSState.Hidden = p.Hidden
 	return nil
 }
 
@@ -289,7 +349,12 @@ func RemoveClusterDNS() {
 	}
 	clusterDNSMu.Lock()
 	defer clusterDNSMu.Unlock()
+	geoMu.Lock()
+	_ = disableGeoViewsLocked()
+	geoMu.Unlock()
 	_ = os.Remove(clusterDNSConf)
+	_ = os.Remove(clusterDNSKeysConf)
+	_, _ = setClusterKeysInclude(false)
 	_, _ = ensureClusterInclude(false)
 	_, _ = NewDNSService().RepairBindStanzas()
 	_ = rndc("reconfig")
@@ -367,19 +432,12 @@ func SyncClusterDNS(force bool) {
 			allIPs = append(allIPs, o.ip)
 		}
 	}
-	peersOf := func(self string) []string {
-		var out []string
-		for _, ip := range allIPs {
-			if ip != self {
-				out = append(out, ip)
-			}
-		}
-		return out
-	}
 	saveCatalog(catalog)
+	geo := buildGeoDNSPlan()
+	dedicated := dedicatedDNSIPs(cfg, nodes)
 
 	// This server.
-	selfPlan := ClusterDNSPlan{Key: key, Peers: peersOf(selfIP), Catalog: catalog}
+	selfPlan := dnsPlanFor(selfIP, key, allIPs, dedicated, catalog, geo)
 	var errs []string
 	if h := planHash(selfPlan); force || lastPlanHash[ClusterLocalID] != h || !clusterDNSActive() {
 		if err := ApplyClusterDNS(selfPlan); err != nil {
@@ -394,7 +452,7 @@ func SyncClusterDNS(force bool) {
 			continue
 		}
 		ip := resolveIPv4(n.Address)
-		plan := ClusterDNSPlan{Key: key, Peers: peersOf(ip), Catalog: catalog}
+		plan := dnsPlanFor(ip, key, allIPs, dedicated, catalog, geo)
 		h := planHash(plan)
 		if !force && lastPlanHash[n.ID] == h {
 			continue
@@ -442,6 +500,13 @@ func GetClusterDNSStatus() ClusterDNSStatus {
 	defer clusterDNSMu.Unlock()
 	st := clusterDNSState
 	st.Active = clusterDNSActive()
+	st.Geo = GetGeoDNSStatus()
+	if GetClusterConfig().Role == "primary" {
+		st.Servers = GetClusterDNSServers()
+		if a, b, ok := clusterNameserverIPs(); ok {
+			st.NSIPs = []string{a, b}
+		}
+	}
 	if st.Local == 0 {
 		st.Local = len(localMasterZones())
 	}

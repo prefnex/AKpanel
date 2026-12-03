@@ -68,6 +68,8 @@ func StartClusterServer() error {
 		writeClusterJSON(w, 200, map[string]any{"ok": true, "role": GetClusterConfig().Role})
 	})
 	mux.HandleFunc("/v1/join", handleClusterJoin)
+	// Self-update, asked by the primary one server at a time (cluster_update.go).
+	mux.HandleFunc("/v1/update", handleClusterUpdate)
 	mux.HandleFunc("/v1/info", func(w http.ResponseWriter, r *http.Request) {
 		if peerCN(r.TLS) != clusterPrimaryCN || GetClusterConfig().Role != "node" {
 			clusterErr(w, 403, "only the primary may ask")
@@ -140,6 +142,79 @@ func StartClusterServer() error {
 		}
 		writeClusterJSON(w, 200, map[string]any{"ok": true})
 	})
+	// High-availability group storage steps (cluster_storage.go).
+	mux.HandleFunc("/v1/ha/step", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || peerCN(r.TLS) != clusterPrimaryCN || GetClusterConfig().Role != "node" {
+			clusterErr(w, 403, "only the primary may ask")
+			return
+		}
+		var st HAStep
+		if json.NewDecoder(r.Body).Decode(&st) != nil {
+			clusterErr(w, 400, "bad request")
+			return
+		}
+		out, err := RunHAStep(st)
+		if err != nil {
+			clusterErr(w, 400, err.Error())
+			return
+		}
+		writeClusterJSON(w, 200, map[string]any{"ok": true, "output": out})
+	})
+	// Data failover of high-availability groups (cluster_failover.go): any server of a
+	// group may call another; each request checks the caller is in that group.
+	mux.HandleFunc("/v1/ha/", func(w http.ResponseWriter, r *http.Request) {
+		cn := peerCN(r.TLS)
+		if r.Method != http.MethodPost || cn == "" || GetClusterConfig().Role == "standalone" {
+			clusterErr(w, 403, "cluster servers only")
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			clusterErr(w, 400, "bad request")
+			return
+		}
+		out, err := HAHandle(strings.TrimPrefix(r.URL.Path, "/v1/ha/"), cn, body)
+		if err != nil {
+			clusterErr(w, 400, err.Error())
+			return
+		}
+		if out == nil {
+			out = map[string]any{"ok": true}
+		}
+		writeClusterJSON(w, 200, out)
+	})
+	// Private network (cluster_wg.go).
+	mux.HandleFunc("/v1/wg/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || peerCN(r.TLS) != clusterPrimaryCN || GetClusterConfig().Role != "node" {
+			clusterErr(w, 403, "only the primary may ask")
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/wg/key":
+			k, err := WGPublicKey()
+			if err != nil {
+				clusterErr(w, 400, err.Error())
+				return
+			}
+			writeClusterJSON(w, 200, map[string]any{"ok": true, "public_key": k})
+		case "/v1/wg/apply":
+			var p WGPlan
+			if json.NewDecoder(r.Body).Decode(&p) != nil {
+				clusterErr(w, 400, "bad request")
+				return
+			}
+			if err := ApplyWG(p); err != nil {
+				clusterErr(w, 400, err.Error())
+				return
+			}
+			writeClusterJSON(w, 200, map[string]any{"ok": true})
+		case "/v1/wg/off":
+			RemoveWG()
+			writeClusterJSON(w, 200, map[string]any{"ok": true})
+		default:
+			clusterErr(w, 404, "unknown")
+		}
+	})
 	mux.HandleFunc("/v1/packages", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || peerCN(r.TLS) != clusterPrimaryCN || GetClusterConfig().Role != "node" {
 			clusterErr(w, 403, "only the primary may ask")
@@ -164,7 +239,7 @@ func StartClusterServer() error {
 			return
 		}
 		writeClusterJSON(w, 200, map[string]any{"ok": true})
-		go func() { time.Sleep(time.Second); RemoveClusterDNS(); leaveClusterLocal() }()
+		go func() { time.Sleep(time.Second); RemoveClusterDNS(); RemoveWG(); leaveClusterLocal() }()
 	})
 	mux.HandleFunc("/v1/node/leave", func(w http.ResponseWriter, r *http.Request) {
 		cn := peerCN(r.TLS)
@@ -185,7 +260,7 @@ func StartClusterServer() error {
 		Handler:           http.MaxBytesHandler(mux, 4<<20),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
+		WriteTimeout:      30 * time.Minute, // storage steps install packages
 		TLSConfig: &tls.Config{
 			MinVersion: tls.VersionTLS13,
 			ClientAuth: tls.VerifyClientCertIfGiven,
@@ -201,13 +276,17 @@ func StartClusterServer() error {
 		return fmt.Errorf("cluster port %d: %w", ClusterPort, err)
 	}
 	clusterSrv = srv
+	StartHAAgent()
 	go func() {
 		if err := srv.ServeTLS(ln, "", ""); err != nil && err != http.ErrServerClosed {
 			log.Printf("⚠️ [AKpanel] cluster listener: %v", err)
 		}
 	}()
 	if cfg.Role == "primary" {
-		pollOnce.Do(func() { go pollClusterNodes() })
+		pollOnce.Do(func() {
+			markInterruptedBuilds()
+			go pollClusterNodes()
+		})
 	}
 	return nil
 }
@@ -451,7 +530,12 @@ func pollClusterNodes() {
 			PollClusterNodesNow()
 			// Zones change when accounts and domains do; every server gets the new catalog
 			// within a minute (and the full plan again every 30 minutes).
+			// Takeovers the failover agents made, then health: the DNS plan carries the
+			// GeoDNS answers of this round.
+			SyncHAFailover()
+			CheckHAGroups()
 			SyncClusterDNS(n%60 == 0)
+			SyncHACerts(false)
 		}
 		n++
 		time.Sleep(30 * time.Second)
@@ -548,6 +632,7 @@ func LeaveCluster() error {
 	}
 	err := clusterCall(clusterPrimaryCN, c.PrimaryAddr, "POST", "/v1/node/leave", map[string]any{}, nil, 15*time.Second)
 	RemoveClusterDNS()
+	RemoveWG()
 	leaveClusterLocal()
 	if err != nil {
 		return fmt.Errorf("left the cluster here, but the primary could not be told (%v): remove this server there too", err)

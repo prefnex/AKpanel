@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { CheckCircle2, Layers, Loader2, Pencil, Plus, Save, Trash2, XCircle } from 'lucide-react';
+import { CheckCircle2, HardDrive, Layers, Loader2, Pencil, Plus, Save, ShieldCheck, Square, Trash2, XCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
@@ -11,6 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import ConfirmDialog from '@/components/app/ConfirmDialog';
+import AdminTask from '@/components/security/AdminTask';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
@@ -106,10 +107,11 @@ function GroupDialog({ open, onOpenChange, initial, servers, onSaved }) {
           <Card className="space-y-3 p-3">
             <p className="text-sm font-medium">Databases</p>
             <div className="grid gap-2 sm:grid-cols-2">
-              {[['replica', 'Primary with replicas', 'Writes go to the data server; replicas follow it and one takes over if it fails.'],
-                ['galera', 'Galera cluster', 'Every server writes; a majority must agree on each write. Three or more servers, one region.']].map(([id, t, d]) => (
-                <button key={id} type="button" onClick={() => setF({ ...f, database: { ...db, mode: id } })}
-                  className={cn('rounded-lg border p-3 text-left', db.mode === id ? 'border-primary bg-primary/5' : '')}>
+              {[['replica', 'Primary with replicas', 'Writes go to the data server; each replica keeps a live copy of the accounts\' databases.'],
+                ['single', 'One database server', 'Every web server connects to the data server. No copies: back it up.'],
+                ['galera', 'Galera cluster (not available yet)', 'It would merge each server\'s own panel database; coming later.']].map(([id, t, d]) => (
+                <button key={id} type="button" disabled={id === 'galera'} onClick={() => setF({ ...f, database: { ...db, mode: id } })}
+                  className={cn('rounded-lg border p-3 text-left disabled:cursor-not-allowed disabled:opacity-50', db.mode === id ? 'border-primary bg-primary/5' : '')}>
                   <p className="text-sm font-medium">{t}</p><p className="text-xs text-muted-foreground">{d}</p>
                 </button>
               ))}
@@ -135,6 +137,23 @@ export default function HAGroups({ servers }) {
   const q = useQuery({ queryKey: ['cluster', 'groups'], queryFn: () => api.get('/api/cluster/groups').then((r) => r.data) });
   const [editing, setEditing] = useState(null);
   const [deleting, setDeleting] = useState(null);
+  const [stopping, setStopping] = useState(null);
+  const [taskID, setTaskID] = useState('');
+  const build = useMutation({
+    mutationFn: (id) => api.post('/api/cluster/groups/build', { id }),
+    onSuccess: (r) => { setTaskID(r.data?.task_id || ''); qc.invalidateQueries({ queryKey: ['cluster'] }); },
+    onError: (e) => toast.error(e.message, { duration: 12000 }),
+  });
+  const certs = useMutation({
+    mutationFn: () => api.post('/api/cluster/cert-sync', {}),
+    onSuccess: (r) => toast.success(r.message),
+    onError: (e) => toast.error(e.message, { duration: 12000 }),
+  });
+  const stop = useMutation({
+    mutationFn: (id) => api.post('/api/cluster/groups/teardown', { id }),
+    onSuccess: (r) => { toast.success(r.message); setStopping(null); qc.invalidateQueries({ queryKey: ['cluster'] }); },
+    onError: (e) => toast.error(e.message, { duration: 12000 }),
+  });
   const refresh = () => qc.invalidateQueries({ queryKey: ['cluster'] });
   const del = useMutation({
     mutationFn: (id) => api.post('/api/cluster/groups/delete', { id }),
@@ -150,6 +169,7 @@ export default function HAGroups({ servers }) {
         <p className="max-w-3xl text-xs text-muted-foreground">A group needs at least two web servers in one region, a data server, shared storage for the files and a database mode. Save a group and fix what its checks report; building it (storage, database cluster, shared sessions, DNS failover) is the next step.</p>
         <Button onClick={() => setEditing({ ...EMPTY })}><Plus />New group</Button>
       </div>
+      <AdminTask id={taskID} onDone={refresh} />
       {groups.length === 0 && <Card className="p-6 text-sm text-muted-foreground">No groups yet.</Card>}
       {groups.map((g) => {
         const failed = g.checks.filter((c) => !c.ok);
@@ -158,19 +178,39 @@ export default function HAGroups({ servers }) {
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <p className="flex items-center gap-2 font-semibold"><Layers className="h-4 w-4 text-muted-foreground" />{g.name}
-                  <Badge variant={g.status === 'ready' ? 'success' : g.status === 'error' ? 'danger' : 'muted'}>{g.status}</Badge>
+                  <Badge variant={g.status === 'ready' ? 'success' : g.status === 'error' ? 'danger' : g.status === 'storage-ready' ? 'warning' : 'muted'}>{g.status}</Badge>
                   {g.ready ? <Badge variant="success">Checks pass</Badge> : <Badge variant="warning">{failed.length} check{failed.length === 1 ? '' : 's'} to fix</Badge>}
                 </p>
                 <p className="text-xs text-muted-foreground">
                   {g.region || 'no region'} · web: {g.members.map((m) => g.names[m] || m).join(', ')} · data server: {g.names[g.data_server] || g.data_server}
                 </p>
+                {g.error && <p className="text-xs text-destructive">{g.error}</p>}
+                {g.status === 'ready' && (
+                  <p className="text-xs text-muted-foreground">
+                    Accounts: {Object.keys(g.accounts || {}).length ? Object.keys(g.accounts).sort().join(', ') : 'none yet — choose "Group: ' + g.name + '" as the server when you create an account'}
+                    {(g.domains || []).length > 0 && <> · Domains: {g.domains.join(', ')}</>}
+                  </p>
+                )}
+                {g.status === 'storage-ready' && <p className="text-xs text-warning">Shared files are mounted on every member; the databases are not built yet (build again).</p>}
+                {g.status === 'ready' && <p className="text-xs text-success">Built: shared files at /srv/akpanel/ha/{g.id} on every member, databases {g.database.mode === 'single' ? 'on the data server' : g.database.mode === 'galera' ? 'in a Galera cluster' : 'replicating from the data server'}, sessions in a shared Redis.</p>}
                 <p className="text-xs text-muted-foreground">
-                  Files: {g.storage.type === 'juicefs' ? `JuiceFS on ${g.storage.endpoint}` : 'GlusterFS'} · Databases: {g.database.mode === 'galera' ? 'Galera' : 'primary with replicas'} on {g.database.members.map((m) => g.names[m] || m).join(', ')}
+                  Files: {g.storage.type === 'juicefs' ? `JuiceFS on ${g.storage.endpoint}` : g.storage.type === 'nfs' ? `NFS on ${g.names[g.storage.server] || g.storage.server}` : 'GlusterFS'} · Databases: {g.database.mode === 'galera' ? 'Galera' : g.database.mode === 'single' ? 'one server' : 'primary with replicas'} on {g.database.members.map((m) => g.names[m] || m).join(', ')}
                 </p>
               </div>
               <div className="flex gap-1">
-                <Button size="sm" variant="outline" onClick={() => setEditing({ ...EMPTY, ...g, access_key: '', secret_key: '' })}><Pencil />Edit</Button>
-                <Button size="sm" variant="ghost" className="text-destructive" onClick={() => setDeleting(g)}><Trash2 />Delete</Button>
+                {(g.status === 'draft' || g.status === 'error') && (
+                  <>
+                    <Button size="sm" onClick={() => build.mutate(g.id)} disabled={!g.ready || build.isPending} title={g.ready ? '' : 'Fix the checks first'}>{build.isPending ? <Loader2 className="animate-spin" /> : <HardDrive />}Build group</Button>
+                    <Button size="sm" variant="outline" onClick={() => setEditing({ ...EMPTY, ...g, access_key: '', secret_key: '' })}><Pencil />Edit</Button>
+                    <Button size="sm" variant="ghost" className="text-destructive" onClick={() => setDeleting(g)}><Trash2 />Delete</Button>
+                  </>
+                )}
+                {g.status === 'ready' && Object.keys(g.accounts || {}).length > 0 && (
+                  <Button size="sm" variant="outline" onClick={() => certs.mutate()} disabled={certs.isPending} title="Copy each account's certificate from the server that issues it to the other members (also done every 10 minutes)">
+                    {certs.isPending ? <Loader2 className="animate-spin" /> : <ShieldCheck />}Copy certificates
+                  </Button>
+                )}
+                {['storage-ready', 'ready'].includes(g.status) && <Button size="sm" variant="outline" onClick={() => setStopping(g)} disabled={Object.keys(g.accounts || {}).length > 0} title={Object.keys(g.accounts || {}).length > 0 ? 'Delete the group\'s accounts first' : ''}><Square />Take down</Button>}
               </div>
             </div>
             <div className="grid gap-1 border-t pt-3 sm:grid-cols-2">
@@ -185,6 +225,14 @@ export default function HAGroups({ servers }) {
         );
       })}
       {editing && <GroupDialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)} initial={editing} servers={servers} onSaved={refresh} />}
+      <ConfirmDialog
+        open={!!stopping}
+        onOpenChange={(o) => !o && setStopping(null)}
+        title={`Stop the shared storage of ${stopping?.name}?`}
+        description="The mounts and the metadata store stop on every member. The files stay in the bucket or on the bricks; building again brings them back."
+        actionLabel="Stop storage"
+        onConfirm={() => stop.mutate(stopping.id)}
+      />
       <ConfirmDialog
         open={!!deleting}
         onOpenChange={(o) => !o && setDeleting(null)}

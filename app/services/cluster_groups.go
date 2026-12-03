@@ -30,7 +30,9 @@ const (
 
 // HAStorage is where a group's files live.
 type HAStorage struct {
-	Type string `json:"type"` // juicefs | glusterfs
+	Type    string   `json:"type"`              // juicefs | glusterfs | nfs
+	Server  string   `json:"server,omitempty"`  // nfs: the dedicated storage server every web server mounts
+	Servers []string `json:"servers,omitempty"` // glusterfs: the members that keep a copy (default: storage-role members)
 	// JuiceFS: an S3-compatible bucket (AWS S3, Cloudflare R2, Wasabi, MinIO, …) holds the
 	// file data; the metadata lives on the group's data server.
 	Endpoint string `json:"endpoint,omitempty"` // https://s3.eu-central-1.amazonaws.com/bucket
@@ -41,27 +43,48 @@ type HAStorage struct {
 
 // HADatabase is how a group's databases are kept in step.
 type HADatabase struct {
-	Mode    string   `json:"mode"`    // galera | replica
+	Mode    string   `json:"mode"`    // galera | replica | single
 	Members []string `json:"members"` // servers running the database (galera: 3 or more)
+}
+
+// HAEntry is how the first request reaches a web server of the group.
+type HAEntry struct {
+	Mode        string    `json:"mode"`            // roundrobin | geodns | cloudflare
+	HealthCheck bool      `json:"health_check"`    // take members that stop answering out of DNS
+	Path        string    `json:"path"`            // health check path (default /)
+	Rules       []GeoRule `json:"rules,omitempty"` // geodns: visitors' location → members' region (cluster_geodns.go)
 }
 
 // HAGroup is one high-availability group.
 type HAGroup struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Region     string     `json:"region"`
-	Members    []string   `json:"members"`     // web servers that serve the group's sites
-	DataServer string     `json:"data_server"` // database primary (replica mode), storage metadata
-	Storage    HAStorage  `json:"storage"`
-	Database   HADatabase `json:"database"`
-	Status     string     `json:"status"` // draft | building | ready | error
-	Error      string     `json:"error,omitempty"`
-	CreatedAt  int64      `json:"created_at"`
+	ID         string                `json:"id"`
+	Name       string                `json:"name"`
+	Region     string                `json:"region"`
+	Members    []string              `json:"members"`     // web servers that serve the group's sites
+	DataServer string                `json:"data_server"` // database primary (replica mode), storage metadata
+	Storage    HAStorage             `json:"storage"`
+	Database   HADatabase            `json:"database"`
+	Entry      HAEntry               `json:"entry"`
+	Domains    []string              `json:"domains"`             // served by the group (DNS points them at healthy members)
+	Layout     map[string][2]float64 `json:"layout,omitempty"`    // designer: node positions
+	Accounts   map[string]string     `json:"accounts,omitempty"`  // account → the member holding its databases, mail and zone
+	Status     string                `json:"status"`              // draft | building | storage-ready | ready | error
+	MetaPort   int                   `json:"meta_port,omitempty"` // JuiceFS metadata store on the data server
+	Witness    string                `json:"witness,omitempty"`   // a third server that only votes on failovers
+	DataHost   string                `json:"data_host,omitempty"` // akp-data-<id>: the movable data address (cluster_failover.go)
+	Epoch      int64                 `json:"epoch,omitempty"`     // failovers so far
+	Error      string                `json:"error,omitempty"`
+	CreatedAt  int64                 `json:"created_at"`
 }
 
 type haSecrets struct {
-	AccessKey string `json:"access_key"`
-	SecretKey string `json:"secret_key"`
+	AccessKey    string `json:"access_key"`
+	SecretKey    string `json:"secret_key"`
+	MetaPassword string `json:"meta_password,omitempty"` // JuiceFS metadata store
+	ReplPassword string `json:"repl_password,omitempty"` // database replication / Galera SST
+	SessPassword string `json:"sess_password,omitempty"` // session Redis
+	// Session store users of the group's accounts (account → password).
+	SessAccounts map[string]string `json:"sess_accounts,omitempty"`
 }
 
 var groupsMu sync.Mutex
@@ -82,15 +105,19 @@ func writeHAGroups(list []HAGroup) error {
 
 // HAGroupRequest is what the page sends to create or change a group.
 type HAGroupRequest struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Region     string     `json:"region"`
-	Members    []string   `json:"members"`
-	DataServer string     `json:"data_server"`
-	Storage    HAStorage  `json:"storage"`
-	Database   HADatabase `json:"database"`
-	AccessKey  string     `json:"access_key"`
-	SecretKey  string     `json:"secret_key"`
+	ID         string                `json:"id"`
+	Name       string                `json:"name"`
+	Region     string                `json:"region"`
+	Members    []string              `json:"members"`
+	DataServer string                `json:"data_server"`
+	Storage    HAStorage             `json:"storage"`
+	Database   HADatabase            `json:"database"`
+	Entry      HAEntry               `json:"entry"`
+	Layout     map[string][2]float64 `json:"layout"`
+	Domains    []string              `json:"domains"`
+	Witness    string                `json:"witness"`
+	AccessKey  string                `json:"access_key"`
+	SecretKey  string                `json:"secret_key"`
 }
 
 // clusterServers returns every server of the cluster by id (the primary as "primary").
@@ -153,17 +180,91 @@ func validateHAGroup(r *HAGroupRequest, servers map[string]ClusterNode) error {
 	case "glusterfs":
 		r.Storage.Endpoint, r.Storage.Region, r.Storage.CacheGB = "", "", 0
 		storage := 0
-		for _, m := range r.Members {
-			if hasRole(servers[m].Roles, "storage") {
-				storage++
+		if len(r.Storage.Servers) > 0 {
+			r.Storage.Servers = uniqueStrings(r.Storage.Servers)
+			for _, x := range r.Storage.Servers {
+				in := false
+				for _, m := range r.Members {
+					in = in || m == x
+				}
+				if !in || !hasRole(servers[x].Roles, "storage") {
+					return fmt.Errorf("GlusterFS copies live on web servers of the group with the storage role (%s is not one)", servers[x].Name)
+				}
+			}
+			storage = len(r.Storage.Servers)
+		} else {
+			for _, m := range r.Members {
+				if hasRole(servers[m].Roles, "storage") {
+					storage++
+				}
 			}
 		}
 		if storage < 2 {
 			return fmt.Errorf("GlusterFS keeps a full copy on each member with the storage role: give it to at least two members (three avoid split-brain)")
 		}
+	case "nfs":
+		r.Storage.Endpoint, r.Storage.Region, r.Storage.CacheGB = "", "", 0
+		ss, ok := servers[r.Storage.Server]
+		if !ok {
+			return fmt.Errorf("choose the storage server the web servers mount")
+		}
+		if !hasRole(ss.Roles, "storage") {
+			return fmt.Errorf("%s does not have the storage role", ss.Name)
+		}
 	default:
-		return fmt.Errorf("storage must be juicefs or glusterfs")
+		return fmt.Errorf("storage must be juicefs, glusterfs or nfs")
 	}
+	if r.Storage.Type != "nfs" {
+		r.Storage.Server = ""
+	}
+	if r.Storage.Type != "glusterfs" {
+		r.Storage.Servers = nil
+	}
+	switch r.Entry.Mode {
+	case "", "roundrobin":
+		r.Entry.Mode = "roundrobin"
+	case "geodns":
+		if err := validateGeoRules(r, servers); err != nil {
+			return err
+		}
+	case "cloudflare":
+		// Not built yet: the group's domains answer with every healthy member.
+		return fmt.Errorf("Cloudflare load balancing is not available yet: use round-robin DNS or GeoDNS")
+	default:
+		return fmt.Errorf("the entry must be roundrobin, geodns or cloudflare")
+	}
+	if r.Entry.Mode != "geodns" {
+		r.Entry.Rules = nil
+	}
+	if r.Entry.Path == "" {
+		r.Entry.Path = "/"
+	}
+	if !strings.HasPrefix(r.Entry.Path, "/") || strings.ContainsAny(r.Entry.Path, " \"'<>") || len(r.Entry.Path) > 200 {
+		return fmt.Errorf("the health check path must start with /")
+	}
+	if r.Witness != "" {
+		if _, ok := servers[r.Witness]; !ok {
+			return fmt.Errorf("unknown witness server")
+		}
+		if contains(r.Members, r.Witness) || contains(r.Database.Members, r.Witness) || r.Witness == r.DataServer {
+			return fmt.Errorf("the witness must be a server outside the group (it already votes as a member)")
+		}
+	}
+	if len(r.Layout) > 100 {
+		r.Layout = nil
+	}
+	var doms []string
+	for _, d := range r.Domains {
+		d = strings.ToLower(strings.TrimSpace(d))
+		if d == "" {
+			continue
+		}
+		if ValidateDomainName(d) != nil {
+			return fmt.Errorf("%q is not a domain name", d)
+		}
+		doms = append(doms, d)
+	}
+	r.Domains = uniqueStrings(doms)
 	r.Database.Members = uniqueStrings(r.Database.Members)
 	for _, m := range r.Database.Members {
 		s, ok := servers[m]
@@ -176,9 +277,9 @@ func validateHAGroup(r *HAGroupRequest, servers map[string]ClusterNode) error {
 	}
 	switch r.Database.Mode {
 	case "galera":
-		if len(r.Database.Members) < 3 {
-			return fmt.Errorf("Galera needs at least three database servers (a majority must agree on every write)")
-		}
+		// Galera copies every database of a server, with no way to leave some out: each
+		// server's own panel database would be merged with the others'.
+		return fmt.Errorf("Galera is not available yet: it would merge each server's own panel database. Use primary + replicas or a single database server")
 	case "replica":
 		if !hasRole(ds.Roles, "database") {
 			return fmt.Errorf("the data server %s takes the writes: give it the database role", ds.Name)
@@ -193,8 +294,62 @@ func validateHAGroup(r *HAGroupRequest, servers map[string]ClusterNode) error {
 		if len(r.Database.Members) < 2 {
 			return fmt.Errorf("add at least one replica besides the data server")
 		}
+	case "single":
+		// One database server; every web server connects to it (no copies).
+		if !hasRole(ds.Roles, "database") {
+			return fmt.Errorf("the data server %s holds the databases: give it the database role", ds.Name)
+		}
+		r.Database.Members = []string{r.DataServer}
 	default:
-		return fmt.Errorf("the database mode must be galera or replica")
+		return fmt.Errorf("the database mode must be galera, replica or single")
+	}
+	return nil
+}
+
+// validateGeoRules checks a GeoDNS group's rules: each names locations and a region
+// where the group has web servers, and the group's members span two regions or more.
+func validateGeoRules(r *HAGroupRequest, servers map[string]ClusterNode) error {
+	regions := map[string]bool{}
+	for _, m := range r.Members {
+		if reg := strings.ToLower(strings.TrimSpace(servers[m].Region)); reg != "" {
+			regions[reg] = true
+		}
+	}
+	if len(regions) < 2 {
+		return fmt.Errorf("GeoDNS needs web servers in two regions or more (set each server's region on the Servers page)")
+	}
+	if len(r.Entry.Rules) == 0 {
+		return fmt.Errorf("add at least one GeoDNS rule: which visitors go to which region")
+	}
+	if len(r.Entry.Rules) > 20 {
+		return fmt.Errorf("at most 20 GeoDNS rules")
+	}
+	seen := map[string]bool{}
+	for i := range r.Entry.Rules {
+		rule := &r.Entry.Rules[i]
+		rule.Region = strings.TrimSpace(rule.Region)
+		if !regions[strings.ToLower(rule.Region)] {
+			return fmt.Errorf("GeoDNS rule %d: no web server of the group is in the region %q", i+1, rule.Region)
+		}
+		var match []string
+		for _, t := range rule.Match {
+			n, err := normalizeGeoToken(t)
+			if err != nil {
+				return fmt.Errorf("GeoDNS rule %d: %v", i+1, err)
+			}
+			if seen[n] {
+				return fmt.Errorf("GeoDNS rule %d: %s is already in an earlier rule", i+1, n)
+			}
+			seen[n] = true
+			match = append(match, n)
+		}
+		if len(match) == 0 {
+			return fmt.Errorf("GeoDNS rule %d: choose at least one continent or country", i+1)
+		}
+		rule.Match = match
+	}
+	if !r.Entry.HealthCheck {
+		return fmt.Errorf("GeoDNS needs the health check: a region whose servers are down must hand its visitors to the others")
 	}
 	return nil
 }
@@ -221,19 +376,35 @@ func SaveHAGroup(r HAGroupRequest) (*HAGroup, error) {
 		list = append(list, HAGroup{ID: "g" + randomToken(5), Status: "draft", CreatedAt: time.Now().Unix()})
 		g = &list[len(list)-1]
 	} else if g.Status != "draft" && g.Status != "error" {
-		return nil, fmt.Errorf("the group is %s: its members cannot change", g.Status)
+		// A built group: its name, domains and entry may change, not its servers,
+		// storage or databases.
+		if !sameStrings(g.Members, r.Members) || g.DataServer != r.DataServer || g.Storage.Type != r.Storage.Type ||
+			g.Database.Mode != r.Database.Mode || !sameStrings(g.Database.Members, r.Database.Members) {
+			return nil, fmt.Errorf("the group is %s: take it down to change its servers, storage or databases", g.Status)
+		}
+		g.Name, g.Region, g.Entry, g.Domains, g.Witness = r.Name, r.Region, r.Entry, r.Domains, r.Witness
+		if r.Layout != nil {
+			g.Layout = r.Layout // the designer's node positions and optional nodes
+		}
+		out := *g
+		return &out, writeHAGroups(list)
 	}
 	keys := readHASecrets(g.ID)
 	if r.AccessKey != "" || r.SecretKey != "" {
 		if r.AccessKey == "" || r.SecretKey == "" {
 			return nil, fmt.Errorf("enter both the access key and the secret key")
 		}
-		keys = haSecrets{AccessKey: strings.TrimSpace(r.AccessKey), SecretKey: strings.TrimSpace(r.SecretKey)}
+		keys.AccessKey, keys.SecretKey = strings.TrimSpace(r.AccessKey), strings.TrimSpace(r.SecretKey)
 	}
 	if r.Storage.Type == "juicefs" && (keys.AccessKey == "" || keys.SecretKey == "") {
 		return nil, fmt.Errorf("enter the bucket's access key and secret key")
 	}
-	g.Name, g.Region, g.Members, g.DataServer, g.Storage, g.Database = r.Name, r.Region, r.Members, r.DataServer, r.Storage, r.Database
+	g.Name, g.Region, g.Members, g.DataServer, g.Storage, g.Database, g.Entry = r.Name, r.Region, r.Members, r.DataServer, r.Storage, r.Database, r.Entry
+	g.Witness = r.Witness
+	if r.Layout != nil {
+		g.Layout = r.Layout
+	}
+	g.Domains = r.Domains
 	g.Storage.HasKeys = keys.AccessKey != ""
 	if err := writeHASecrets(g.ID, keys); err != nil {
 		return nil, err
@@ -269,7 +440,7 @@ func readHASecrets(id string) haSecrets {
 }
 
 func writeHASecrets(id string, s haSecrets) error {
-	if s.AccessKey == "" {
+	if s.AccessKey == "" && s.MetaPassword == "" && s.ReplPassword == "" && s.SessPassword == "" {
 		return nil
 	}
 	_ = os.MkdirAll(clusterGroupSecret, 0700)
@@ -290,9 +461,11 @@ type HACheck struct {
 // HAGroupView is a group with its readiness, for the page.
 type HAGroupView struct {
 	HAGroup
-	Checks []HACheck         `json:"checks"`
-	Ready  bool              `json:"ready"`
-	Names  map[string]string `json:"names"` // server id → name
+	Checks   []HACheck         `json:"checks"`
+	Ready    bool              `json:"ready"`
+	Names    map[string]string `json:"names"` // server id → name
+	Health   *HAGroupHealth    `json:"health,omitempty"`
+	Failover *HAFailoverInfo   `json:"failover,omitempty"`
 }
 
 func sameStrings(a, b []string) bool {
@@ -314,6 +487,9 @@ func sameStrings(a, b []string) bool {
 func checkHAGroup(g HAGroup, servers map[string]ClusterNode) []HACheck {
 	var out []HACheck
 	all := uniqueStrings(append(append(append([]string{}, g.Members...), g.Database.Members...), g.DataServer))
+	if g.Storage.Server != "" {
+		all = uniqueStrings(append(all, g.Storage.Server))
+	}
 	var ref *NodeInfo
 	refName := ""
 	now := time.Now()
@@ -361,7 +537,14 @@ func checkHAGroup(g HAGroup, servers map[string]ClusterNode) []HACheck {
 			regions[strings.ToLower(s.Region)] = true
 		}
 	}
-	out = append(out, HACheck{Server: "group", Title: "All members in one region (shared storage and database clusters need short round trips)", OK: len(regions) <= 1})
+	if g.Entry.Mode == "geodns" {
+		// Spread on purpose: visitors are served from their region; files and database
+		// writes still go to the data server.
+		out = append(out, HACheck{Server: "group", Title: "Members in two regions or more (GeoDNS)", OK: len(regions) >= 2,
+			Detail: "shared files and database writes travel to the data server's region: object storage with a local cache suits this best"})
+	} else {
+		out = append(out, HACheck{Server: "group", Title: "All members in one region (shared storage and database clusters need short round trips)", OK: len(regions) <= 1})
+	}
 	return out
 }
 
@@ -373,8 +556,13 @@ func ListHAGroups() []HAGroupView {
 		names[id] = s.Name
 	}
 	out := []HAGroupView{}
+	hl := GetHAHealth()
 	for _, g := range readHAGroups() {
-		v := HAGroupView{HAGroup: g, Checks: checkHAGroup(g, servers), Names: names}
+		v := HAGroupView{HAGroup: g, Checks: checkHAGroup(g, servers), Names: names, Failover: GetHAFailoverInfo(g)}
+		if h, ok := hl[g.ID]; ok {
+			h := h
+			v.Health = &h
+		}
 		v.Ready = true
 		for _, c := range v.Checks {
 			v.Ready = v.Ready && c.OK

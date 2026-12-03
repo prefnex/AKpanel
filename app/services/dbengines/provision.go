@@ -32,21 +32,14 @@ func ProvisionMySQLUser(username, password string) error {
 	}
 	rootPass := mysqlRootPassword()
 	pw := services.MySQLEscape(password)
-	scopedSQL := fmt.Sprintf(
-		"CREATE USER IF NOT EXISTS '%s'@'localhost' IDENTIFIED BY '%s';"+
-			"CREATE USER IF NOT EXISTS '%s'@'127.0.0.1' IDENTIFIED BY '%s';"+
-			"ALTER USER '%s'@'localhost' IDENTIFIED BY '%s';"+
-			"ALTER USER '%s'@'127.0.0.1' IDENTIFIED BY '%s';"+
-			"GRANT ALL PRIVILEGES ON `%s_%%`.* TO '%s'@'localhost';"+
-			"GRANT ALL PRIVILEGES ON `%s_%%`.* TO '%s'@'127.0.0.1';"+
-			"GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'localhost';"+
-			"GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'127.0.0.1';"+
-			"FLUSH PRIVILEGES;",
-		username, pw, username, pw,
-		username, pw, username, pw,
-		username, username, username, username,
-		username, username, username, username,
-	)
+	var sb strings.Builder
+	for _, h := range services.AccountDBHosts() {
+		u := fmt.Sprintf("'%s'@'%s'", username, h)
+		fmt.Fprintf(&sb, "CREATE USER IF NOT EXISTS %[1]s IDENTIFIED BY '%[2]s';ALTER USER %[1]s IDENTIFIED BY '%[2]s';", u, pw)
+		fmt.Fprintf(&sb, "GRANT ALL PRIVILEGES ON `%[1]s_%%`.* TO %[2]s;GRANT ALL PRIVILEGES ON `%[1]s`.* TO %[2]s;", username, u)
+	}
+	sb.WriteString("FLUSH PRIVILEGES;")
+	scopedSQL := sb.String()
 
 	if rootPass != "" {
 		cmd := services.WithMySQLPassword(exec.Command("mysql", "-u", "root", "-e", scopedSQL), rootPass)
@@ -87,7 +80,11 @@ func psql(sql string) error {
 
 // DropMySQLUser removes scoped MySQL users (best-effort).
 func DropMySQLUser(username string) {
-	sql := fmt.Sprintf("DROP USER IF EXISTS '%s'@'localhost'; DROP USER IF EXISTS '%s'@'127.0.0.1'; FLUSH PRIVILEGES;", username, username)
+	var sb strings.Builder
+	for _, h := range services.AccountDBHosts() {
+		fmt.Fprintf(&sb, "DROP USER IF EXISTS '%s'@'%s';", username, h)
+	}
+	sql := sb.String() + "FLUSH PRIVILEGES;"
 	_ = services.ExecMySQL(sql)
 }
 

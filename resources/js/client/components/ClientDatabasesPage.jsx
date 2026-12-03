@@ -317,7 +317,7 @@ export default function ClientDatabasesPage({ username }) {
   const [grant, setGrant] = useState(null);
   const [confirm, setConfirm] = useState(null);
 
-  const q = useQuery({ queryKey: ['client', 'databases'], queryFn: () => api.get('/api/client/databases').then((r) => r.overview) });
+  const q = useQuery({ queryKey: ['client', 'databases'], queryFn: () => api.get('/api/client/databases').then((r) => ({ ...r.overview, db_host: r.db_host })) });
   const ov = q.data;
   const prefix = ov?.prefix || `${username}_`;
   const refresh = () => qc.invalidateQueries({ queryKey: ['client'] });
@@ -424,10 +424,10 @@ export default function ClientDatabasesPage({ username }) {
         <Card className="h-fit">
           <CardHeader className="pb-1"><CardTitle className="text-base">Connect from your app</CardTitle></CardHeader>
           <CardContent className="divide-y">
-            <DetailRow label="Host" value="localhost" />
+            <DetailRow label="Host" value={ov?.db_host || 'localhost'} />
             <DetailRow label="Port" value="3306" />
             <DetailRow label="Name prefix" value={prefix} />
-            <p className="pt-3 text-xs text-muted-foreground">Use <span className="font-mono">127.0.0.1</span> instead of localhost if your app insists on TCP. phpMyAdmin signs you in with your account and sees every database.</p>
+            <p className="pt-3 text-xs text-muted-foreground">{ov?.db_host && ov.db_host !== 'localhost' ? <>Your sites run on several servers that share one database server: always use this address, not localhost.</> : <>Use <span className="font-mono">127.0.0.1</span> instead of localhost if your app insists on TCP.</>} phpMyAdmin signs you in with your account and sees every database.</p>
           </CardContent>
         </Card>
       </div>

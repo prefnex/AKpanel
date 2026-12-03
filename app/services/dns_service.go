@@ -697,6 +697,14 @@ func (s *DNSService) SaveSettings(settings DNSSettings) error {
 	return nil
 }
 
+// RefreshNameserverGlue rewrites the nameserver domain's glue (ns1/ns2) from the current
+// settings and the cluster's DNS servers.
+func (s *DNSService) RefreshNameserverGlue() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.autoProvisionMasterNameserverZoneUnsafe(s.readSettingsUnsafe())
+}
+
 // ProvisionAuthoritativeHostnameZone writes the registrar NS zone + hostname A record into BIND.
 func (s *DNSService) ProvisionAuthoritativeHostnameZone(hostname, ns1, ns2, ip string) error {
 	settings := s.GetSettings()
@@ -746,6 +754,12 @@ func (s *DNSService) autoProvisionMasterNameserverZoneUnsafe(settings DNSSetting
 	if secondaryIP == "" {
 		secondaryIP = primaryIP
 	}
+	// The glue follows the cluster's dedicated DNS servers when they are chosen
+	// (cluster_dns_servers.go); the hostname and the panel keep this server's address.
+	ns1IP, ns2IP := primaryIP, secondaryIP
+	if a, b, ok := clusterNameserverIPs(); ok {
+		ns1IP, ns2IP = a, b
+	}
 
 	hostLabel := "server"
 	if hn := strings.ToLower(strings.TrimSpace(settings.ServerHostname)); hn != "" && strings.HasSuffix(hn, "."+rootDom) {
@@ -779,8 +793,8 @@ func (s *DNSService) autoProvisionMasterNameserverZoneUnsafe(settings DNSSetting
 				{Name: "@", Type: "NS", Value: fmt.Sprintf("ns1.%s.", rootDom), TTL: 14400},
 				{Name: "@", Type: "NS", Value: fmt.Sprintf("ns2.%s.", rootDom), TTL: 14400},
 				{Name: "@", Type: "A", Value: primaryIP, TTL: 14400},
-				{Name: "ns1", Type: "A", Value: primaryIP, TTL: 14400, Comment: "Glue Record NS1"},
-				{Name: "ns2", Type: "A", Value: secondaryIP, TTL: 14400, Comment: "Glue Record NS2"},
+				{Name: "ns1", Type: "A", Value: ns1IP, TTL: 14400, Comment: "Glue Record NS1"},
+				{Name: "ns2", Type: "A", Value: ns2IP, TTL: 14400, Comment: "Glue Record NS2"},
 				{Name: hostLabel, Type: "A", Value: primaryIP, TTL: 14400, Comment: "Master Server Hostname"},
 				{Name: "*", Type: "A", Value: primaryIP, TTL: 14400, Comment: "Wildcard A"},
 				{Name: "www", Type: "A", Value: primaryIP, TTL: 14400},
@@ -801,11 +815,11 @@ func (s *DNSService) autoProvisionMasterNameserverZoneUnsafe(settings DNSSetting
 		hasHost := false
 		for i := range zone.Records {
 			if zone.Records[i].Name == "ns1" && zone.Records[i].Type == "A" {
-				zone.Records[i].Value = primaryIP
+				zone.Records[i].Value = ns1IP
 				hasNS1 = true
 			}
 			if zone.Records[i].Name == "ns2" && zone.Records[i].Type == "A" {
-				zone.Records[i].Value = secondaryIP
+				zone.Records[i].Value = ns2IP
 				hasNS2 = true
 			}
 			if zone.Records[i].Name == hostLabel && zone.Records[i].Type == "A" {
@@ -821,10 +835,10 @@ func (s *DNSService) autoProvisionMasterNameserverZoneUnsafe(settings DNSSetting
 			}
 		}
 		if !hasNS1 {
-			zone.Records = append(zone.Records, DNSRecord{Name: "ns1", Type: "A", Value: primaryIP, TTL: 14400, Comment: "Glue Record NS1"})
+			zone.Records = append(zone.Records, DNSRecord{Name: "ns1", Type: "A", Value: ns1IP, TTL: 14400, Comment: "Glue Record NS1"})
 		}
 		if !hasNS2 {
-			zone.Records = append(zone.Records, DNSRecord{Name: "ns2", Type: "A", Value: secondaryIP, TTL: 14400, Comment: "Glue Record NS2"})
+			zone.Records = append(zone.Records, DNSRecord{Name: "ns2", Type: "A", Value: ns2IP, TTL: 14400, Comment: "Glue Record NS2"})
 		}
 		if !hasServer && hostLabel != "server" {
 			zone.Records = append(zone.Records, DNSRecord{Name: "server", Type: "A", Value: primaryIP, TTL: 14400, Comment: "Master Server Hostname"})
@@ -2014,6 +2028,7 @@ func (s *DNSService) DeleteZone(domain string) error {
 	if b, err := os.ReadFile(namedLocalConf); err == nil {
 		if conf, changed := removeBindZoneBlock(string(b), domain); changed {
 			_ = os.WriteFile(namedLocalConf, []byte(conf), 0644)
+			refreshGeoViews() // GeoDNS views list every zone
 		}
 	}
 	_ = rndc("reconfig")
@@ -2238,8 +2253,10 @@ func (s *DNSService) syncBindZone(zone *DNSZone) error {
 		if err := os.WriteFile(namedLocalConf, []byte(conf), 0644); err != nil {
 			return err
 		}
+		refreshGeoViews() // GeoDNS views list every zone
 		if out, err := exec.Command("named-checkconf").CombinedOutput(); err != nil {
 			_ = os.WriteFile(namedLocalConf, localContent, 0644)
+			refreshGeoViews()
 			return fmt.Errorf("BIND configuration rejected for %s: %s", zone.Domain, strings.TrimSpace(string(out)))
 		}
 		_ = rndc("reconfig") // loads a new zone

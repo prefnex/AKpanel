@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
-import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { Routes, Route, Navigate, Link, useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Command, Globe, Loader2, Plus, ShieldCheck, Gauge, Layers } from 'lucide-react';
+import { ArrowUpCircle, Command, Globe, Loader2, Plus, ShieldCheck, Gauge, Layers } from 'lucide-react';
 import AppShell from './components/app/AppShell';
 import AuthScreen from './components/app/AuthScreen';
 import AuthAside from './components/app/AuthAside';
@@ -53,6 +53,8 @@ const IPManager = lazy(() => import('./components/IPManager'));
 const ServerSettingsManager = lazy(() => import('./components/ServerSettingsManager'));
 const SSLManager = lazy(() => import('./components/SSLManager'));
 const ServersPage = lazy(() => import('./components/cluster/ServersPage'));
+const CloudflarePage = lazy(() => import('./components/cloudflare/CloudflarePage'));
+const NetworkDesigner = lazy(() => import('./components/cluster/NetworkDesigner'));
 const OutgoingMailPage = lazy(() => import('./components/mail/OutgoingMailPage'));
 const SecurityCenterPage = lazy(() => import('./components/security/SecurityCenterPage'));
 const PanelAccessPage = lazy(() => import('./components/security/PanelAccessPage'));
@@ -60,6 +62,7 @@ const FirewallPage = lazy(() => import('./components/security/FirewallPage'));
 const SSHPage = lazy(() => import('./components/security/SSHPage'));
 const MalwarePage = lazy(() => import('./components/security/MalwarePage'));
 const MaintenancePage = lazy(() => import('./components/security/MaintenancePage'));
+const PanelUpdatePage = lazy(() => import('./components/security/PanelUpdatePage'));
 const NotFoundPage = lazy(() => import('./components/NotFoundPage'));
 const BackupsPage = lazy(() => import('./pages/admin/backups/BackupsPage'));
 
@@ -144,6 +147,15 @@ export default function App() {
     queryFn: () => api.get('/api/websites').then((r) => r.data || []),
     enabled: isAuthenticated,
   });
+  // Shared with the AKpanel updates page (same key): drives the "update available" hint.
+  const panelUpdate = useQuery({
+    queryKey: ['panel-update'],
+    queryFn: () => api.get('/api/panel-update').then((r) => r.data),
+    enabled: isAuthenticated,
+    staleTime: 30 * 60 * 1000,
+    refetchInterval: 30 * 60 * 1000,
+  });
+  const updateTag = panelUpdate.data?.available ? panelUpdate.data.latest?.tag : null;
   const templates = useQuery({
     queryKey: ['templates'],
     queryFn: () => api.get('/api/templates').then((r) => r.data || []),
@@ -219,13 +231,20 @@ export default function App() {
       nav={adminNav}
       brand={{ name: 'AKpanel', subtitle: 'Server administration', icon: Command }}
       user={{ name: currentUser?.username || 'root', detail: 'Root administrator' }}
-      badges={{ '/websites': sites.length || undefined }}
+      badges={{ '/websites': sites.length || undefined, '/panel-updates': updateTag ? 1 : undefined }}
       onLogout={handleLogout}
       onChangePassword={() => setPasswordOpen(true)}
       headerActions={
-        <Button size="sm" className="hidden md:inline-flex" onClick={() => openCreateSite()}>
-          <Plus />Website
-        </Button>
+        <>
+          {updateTag && (
+            <Button asChild size="sm" variant="outline" className="hidden md:inline-flex">
+              <Link to="/panel-updates"><ArrowUpCircle />AKpanel {updateTag}</Link>
+            </Button>
+          )}
+          <Button size="sm" className="hidden md:inline-flex" onClick={() => openCreateSite()}>
+            <Plus />Website
+          </Button>
+        </>
       }
     >
       <Suspense fallback={<PageFallback />}>
@@ -243,6 +262,8 @@ export default function App() {
           <Route path="/dns/sync" element={legacy(<DNSClusterPage showToast={showToast} />)} />
 
           <Route path="/servers" element={<ServersPage />} />
+          <Route path="/cloudflare" element={<CloudflarePage />} />
+          <Route path="/network" element={<NetworkDesigner />} />
           <Route path="/emails/outgoing" element={<OutgoingMailPage />} />
           <Route path="/emails" element={legacy(<EmailManager showToast={showToast} />)} />
           <Route path="/emails/*" element={legacy(<EmailManager showToast={showToast} />)} />
@@ -300,6 +321,7 @@ export default function App() {
           <Route path="/security/ssh" element={<SSHPage />} />
           <Route path="/security/malware" element={<MalwarePage />} />
           <Route path="/maintenance" element={<MaintenancePage />} />
+          <Route path="/panel-updates" element={<PanelUpdatePage />} />
           <Route path="/firewall" element={<Navigate to="/security/firewall" replace />} />
 
           <Route path="/websites" element={<WebsitesPage onCreate={openCreateSite} />} />

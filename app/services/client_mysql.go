@@ -2,6 +2,8 @@ package services
 
 import (
 	"fmt"
+	"net"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +29,21 @@ var DBPrivileges = []struct{ Name, Column string }{
 }
 
 var dbHosts = []string{"localhost", "127.0.0.1"}
+
+// AccountDBHosts are the hosts an account's database users are created for: this server,
+// plus the web servers of a high-availability group when this server holds the group's
+// databases (so the sites on every member reach them over the private network).
+func AccountDBHosts() []string {
+	out := append([]string{}, dbHosts...)
+	if b, err := os.ReadFile(haDBClientsPath); err == nil {
+		for _, l := range strings.Fields(string(b)) {
+			if net.ParseIP(l) != nil {
+				out = append(out, l)
+			}
+		}
+	}
+	return out
+}
 
 // ClientDBGrant is one user's access to one database.
 type ClientDBGrant struct {
@@ -287,7 +304,7 @@ func CreateAccountDBUser(account, suffix, password string) error {
 	}
 	pass := MySQLEscape(password)
 	var stmts []string
-	for _, h := range dbHosts {
+	for _, h := range AccountDBHosts() {
 		stmts = append(stmts, fmt.Sprintf("CREATE USER '%s'@'%s' IDENTIFIED BY '%s';", user, h, pass))
 	}
 	return execMySQLErr(strings.Join(stmts, "\n"))
@@ -303,7 +320,7 @@ func SetAccountDBUserPassword(account, user, password string) error {
 	}
 	pass := MySQLEscape(password)
 	var stmts []string
-	for _, h := range dbHosts {
+	for _, h := range AccountDBHosts() {
 		stmts = append(stmts, fmt.Sprintf("CREATE USER IF NOT EXISTS '%[1]s'@'%[2]s' IDENTIFIED BY '%[3]s'; ALTER USER '%[1]s'@'%[2]s' IDENTIFIED BY '%[3]s';", user, h, pass))
 	}
 	return execMySQLErr(strings.Join(stmts, "\n"))
@@ -315,7 +332,7 @@ func DeleteAccountDBUser(account, user string) error {
 		return fmt.Errorf("user %s is not part of your account", user)
 	}
 	var stmts []string
-	for _, h := range dbHosts {
+	for _, h := range AccountDBHosts() {
 		stmts = append(stmts, fmt.Sprintf("DROP USER IF EXISTS '%s'@'%s';", user, h))
 	}
 	return execMySQLErr(strings.Join(stmts, "\n"))
@@ -340,12 +357,12 @@ func GrantAccountDB(account, user, db string, privileges []string) error {
 	target := grantDBName(db)
 	// Start from nothing (REVOKE errors when there was nothing to revoke, which is fine),
 	// including grants an older panel wrote with the unescaped name.
-	for _, h := range dbHosts {
+	for _, h := range AccountDBHosts() {
 		_ = execMySQLErr(fmt.Sprintf("REVOKE ALL PRIVILEGES ON `%s`.* FROM '%s'@'%s';", target, user, h))
 		_ = execMySQLErr(fmt.Sprintf("REVOKE ALL PRIVILEGES ON `%s`.* FROM '%s'@'%s';", db, user, h))
 	}
 	var grants []string
-	for _, h := range dbHosts {
+	for _, h := range AccountDBHosts() {
 		grants = append(grants, fmt.Sprintf("GRANT %s ON `%s`.* TO '%s'@'%s';", list, target, user, h))
 	}
 	return execMySQLErr(strings.Join(grants, "\n") + "\nFLUSH PRIVILEGES;")

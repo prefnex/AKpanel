@@ -523,7 +523,7 @@ func installWordPress(r *appRunner, in AppInstall, req AppInstallRequest) error 
 	if _, err := r.wp(in.Dir, args...); err != nil {
 		return err
 	}
-	if _, err := r.wp(in.Dir, "config", "create", "--dbname="+in.DBName, "--dbuser="+in.DBUser, "--dbpass="+req.DBPass, "--dbhost=localhost", "--dbprefix=wp_"+randomHex(2)+"_", "--skip-check"); err != nil {
+	if _, err := r.wp(in.Dir, "config", "create", "--dbname="+in.DBName, "--dbuser="+in.DBUser, "--dbpass="+req.DBPass, "--dbhost="+AccountDBHost(in.Owner), "--dbprefix=wp_"+randomHex(2)+"_", "--skip-check"); err != nil {
 		return err
 	}
 	if _, err := r.wp(in.Dir, "core", "install", "--url="+strings.TrimSuffix(in.URL, "/"), "--title="+req.SiteTitle,
@@ -546,7 +546,7 @@ func installLaravel(r *appRunner, in AppInstall, req AppInstallRequest) error {
 		}
 		vals := map[string]string{
 			"APP_NAME": `"` + strings.ReplaceAll(req.SiteTitle, `"`, "") + `"`, "APP_ENV": "production", "APP_DEBUG": "false",
-			"APP_URL": strings.TrimSuffix(in.URL, "/"), "DB_CONNECTION": "mysql", "DB_HOST": "127.0.0.1", "DB_PORT": "3306",
+			"APP_URL": strings.TrimSuffix(in.URL, "/"), "DB_CONNECTION": "mysql", "DB_HOST": tcpDBHost(in.Owner), "DB_PORT": "3306",
 			"DB_DATABASE": in.DBName, "DB_USERNAME": in.DBUser, "DB_PASSWORD": `"` + req.DBPass + `"`,
 		}
 		return os.WriteFile(env, []byte(setEnvValues(string(b), vals)), 0640)
@@ -594,7 +594,7 @@ func installDrupal(r *appRunner, in AppInstall, req AppInstallRequest) error {
 	if _, err := r.composer(in.Dir, "require", "drush/drush"); err != nil {
 		return err
 	}
-	dbURL := fmt.Sprintf("mysql://%s:%s@localhost/%s", in.DBUser, req.DBPass, in.DBName)
+	dbURL := fmt.Sprintf("mysql://%s:%s@%s/%s", in.DBUser, req.DBPass, AccountDBHost(in.Owner), in.DBName)
 	_, err := r.phpRun(in.Dir, "vendor/bin/drush", "site:install", "standard", "-y", "--db-url="+dbURL,
 		"--account-name="+req.AdminUser, "--account-pass="+req.AdminPass, "--account-mail="+req.AdminEmail,
 		"--site-name="+req.SiteTitle, "--site-mail="+req.AdminEmail)
@@ -642,7 +642,7 @@ func installJoomla(r *appRunner, in AppInstall, req AppInstallRequest) error {
 	_, err = r.phpRun(in.Dir, "installation/joomla.php", "install", "--no-interaction",
 		"--site-name="+req.SiteTitle, "--admin-user="+req.AdminUser, "--admin-username="+req.AdminUser,
 		"--admin-password="+req.AdminPass, "--admin-email="+req.AdminEmail, "--db-type=mysqli",
-		"--db-host=localhost", "--db-user="+in.DBUser, "--db-pass="+req.DBPass, "--db-name="+in.DBName,
+		"--db-host="+AccountDBHost(in.Owner), "--db-user="+in.DBUser, "--db-pass="+req.DBPass, "--db-name="+in.DBName,
 		"--db-prefix=jm"+randomHex(2)+"_", "--db-encryption=0")
 	if err != nil {
 		return err
@@ -1096,4 +1096,12 @@ func (c *ClientService) RemoveApp(username, id string, keepFiles, keepDB bool) e
 	}
 	dropAppInstall(id)
 	return nil
+}
+
+// tcpDBHost is AccountDBHost for clients that connect over TCP only.
+func tcpDBHost(owner string) string {
+	if h := AccountDBHost(owner); h != "localhost" {
+		return h
+	}
+	return "127.0.0.1"
 }

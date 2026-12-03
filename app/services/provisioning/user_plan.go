@@ -31,6 +31,10 @@ type UserProvisionPlan struct {
 	// UID is the account's numeric user and group id when the cluster primary chose it
 	// (the same on every server); 0 lets useradd pick.
 	UID int `json:"uid,omitempty"`
+	// HASecondary: an extra web server of a high-availability group. The account's files,
+	// databases, mail, DNS and certificate exist once (on the group's first server and
+	// shared storage); here it gets its Linux user, PHP pool and vhosts only.
+	HASecondary bool `json:"ha_secondary,omitempty"`
 
 	// Resolved at runtime
 	HomeDir    string `json:"home_dir"`

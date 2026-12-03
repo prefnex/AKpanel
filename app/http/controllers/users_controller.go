@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/url"
+	"strings"
 
 	goravelhttp "github.com/goravel/framework/contracts/http"
 
@@ -41,7 +42,8 @@ type CreateUserRequest struct {
 	AutoSSL        bool   `json:"autossl"`
 	CreateMySQL    bool   `json:"create_mysql"`
 	WantIPv6       bool   `json:"want_ipv6"`
-	UID            int    `json:"uid"` // set by the cluster primary
+	UID            int    `json:"uid"`          // set by the cluster primary
+	HASecondary    bool   `json:"ha_secondary"` // extra member of a high-availability group
 }
 
 func (c *UsersController) buildPlan(req CreateUserRequest) *provisioning.UserProvisionPlan {
@@ -63,6 +65,7 @@ func (c *UsersController) buildPlan(req CreateUserRequest) *provisioning.UserPro
 		OpenFilesLimit: req.OpenFilesLimit,
 		InodeLimit:     req.InodeLimit,
 		UID:            req.UID,
+		HASecondary:    req.HASecondary,
 	}
 }
 
@@ -127,7 +130,7 @@ func (c *UsersController) Provision(ctx goravelhttp.Context) goravelhttp.Respons
 	if r, ok := nodeRefusesLocalCreate(ctx); ok {
 		return r
 	}
-	if services.GetClusterConfig().Role == "primary" {
+	if services.GetClusterConfig().Role == "primary" && !services.ViaCluster(ctx.Request().Header(services.ClusterViaHeader, "")) {
 		if r, ok := c.provisionInCluster(ctx); ok {
 			return r
 		}
@@ -180,11 +183,19 @@ func (c *UsersController) provisionInCluster(ctx goravelhttp.Context) (goravelht
 	if err := services.ClusterNameTaken(username, domain); err != nil {
 		return fail(400, err)
 	}
+	// One UID for the account on every server (shared storage needs the same owner).
+	if gid, ok := strings.CutPrefix(want, "group:"); ok {
+		body["uid"] = services.AllocateClusterUID()
+		taskID, err := services.ProvisionIntoGroup(gid, body)
+		if err != nil {
+			return fail(400, err)
+		}
+		return ctx.Response().Status(200).Json(goravelhttp.Json{"status": "success", "task_id": taskID, "message": "User provisioning started"}), true
+	}
 	target, err := services.ChooseServer(want, pkg)
 	if err != nil {
 		return fail(400, err)
 	}
-	// One UID for the account on every server (shared storage needs the same owner).
 	body["uid"] = services.AllocateClusterUID()
 	if target == services.ClusterLocalID {
 		b, _ := json.Marshal(body)

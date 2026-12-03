@@ -62,6 +62,7 @@ func (d FPMPoolDefaults) Validate() error {
 
 type poolView struct {
 	Username, Socket, HomeDir, PM, Version, MemoryLimit string
+	SessionHandler, SessionPath                         string
 	MaxChildren, IdleTimeout, MaxRequests               int
 	RequestTimeout, StartServers, MinSpare, MaxSpare    int
 }
@@ -90,6 +91,7 @@ func RenderUserFPMPool(username, version, homeDir string, maxChildren, ramMB int
 		MaxRequests: d.MaxRequests, RequestTimeout: d.RequestTimeout,
 		StartServers: minSpare, MinSpare: minSpare, MaxSpare: maxSpare,
 	}
+	v.SessionHandler, v.SessionPath = haSessionFor(username, version, v.HomeDir)
 	return templates.Render("php-fpm", "pool.conf.tmpl", v)
 }
 

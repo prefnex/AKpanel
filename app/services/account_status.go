@@ -131,6 +131,7 @@ func SyncAccountHoldWeb(username string) {
 // EnsureAccountStatusPage writes the public hold page shown on suspended/over-quota sites.
 func EnsureAccountStatusPage() {
 	_ = os.MkdirAll(accountFlagsDir, 0755)
+	_ = os.Chmod(accountFlagsDir, 0755) // the web servers look for flags here (an older hardening closed it)
 	_ = os.MkdirAll(accountStatusWeb, 0755)
 	html := `<!DOCTYPE html>
 <html lang="en">

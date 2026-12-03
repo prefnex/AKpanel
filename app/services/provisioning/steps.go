@@ -146,15 +146,15 @@ func (s *CreateWebServersStep) Name() string { return "CreateWebServers" }
 
 func (s *CreateWebServersStep) Execute(ctx context.Context, plan *ProvisionPlan) error {
 	cfg := services.WebsiteConfig{
-		Domain:       plan.Domain,
-		Backend:      string(plan.Backend),
-		PHPHandler:   plan.PHPHandler,
-		Varnish:      plan.Varnish,
-		TemplateID:   plan.TemplateID,
-		PHPVersion:   plan.PHPVersion,
-		SiteType:     plan.SiteType,
-		ProxyPort:    plan.ProxyPort,
-		RootPath:     plan.RootPath,
+		Domain:     plan.Domain,
+		Backend:    string(plan.Backend),
+		PHPHandler: plan.PHPHandler,
+		Varnish:    plan.Varnish,
+		TemplateID: plan.TemplateID,
+		PHPVersion: plan.PHPVersion,
+		SiteType:   plan.SiteType,
+		ProxyPort:  plan.ProxyPort,
+		RootPath:   plan.RootPath,
 	}
 	return s.nginxService.CreateWebsite(cfg)
 }

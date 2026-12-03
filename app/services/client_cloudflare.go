@@ -117,7 +117,7 @@ func (c *ClientService) ConnectCloudflare(username, token string) error {
 		Status string `json:"status"`
 	}
 	if err := cfCall(token, "GET", "/user/tokens/verify", nil, &v); err != nil {
-		return err
+		return fmt.Errorf("Cloudflare did not accept this token (%v): copy the whole token from the page shown after Create token", err)
 	}
 	if v.Status != "active" {
 		return fmt.Errorf("the token is %s", v.Status)
@@ -146,7 +146,7 @@ func (c *ClientService) CloudflareStatus(username string) (*CloudflareStatus, er
 		return st, nil
 	}
 	st.Connected, st.ConnectedAt = true, creds.ConnectedAt
-	domains := c.accountDomainSet(username)
+	domains := cfDomains(username)
 	for page := 1; page <= 20; page++ {
 		var zones []struct {
 			ID          string   `json:"id"`
@@ -180,7 +180,7 @@ func (c *ClientService) cfZone(username, d string) (string, string, error) {
 		return "", "", fmt.Errorf("connect Cloudflare first")
 	}
 	d = strings.ToLower(strings.TrimSpace(d))
-	if !c.accountDomainSet(username)[d] {
+	if !cfDomains(username)[d] {
 		return "", "", fmt.Errorf("%s is not a domain of this account", d)
 	}
 	var zones []struct {

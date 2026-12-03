@@ -478,6 +478,8 @@ func (s *UserAccountService) DeleteUser(username string) error {
 	_ = os.Remove("/etc/security/limits.d/akpanel-" + filepath.Base(username) + ".conf")
 	_ = os.Remove("/etc/security/limits.d/" + filepath.Base(username) + ".conf")
 	_ = exec.Command("userdel", "-r", username).Run()
+	// userdel keeps the account's group while www-data is in it (it always is).
+	_ = exec.Command("groupdel", username).Run()
 	// Databases, MySQL users, FTP sub-accounts and cron records; run outside this lock
 	// because the client service reads users while holding its own.
 	go func() {

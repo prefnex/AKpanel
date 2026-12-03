@@ -119,6 +119,7 @@ func upsertPackages(list []HostingPackage) error {
 type ClusterAccount struct {
 	Node       string `json:"node"` // node id, or "primary"
 	MainDomain string `json:"main_domain"`
+	Group      string `json:"group,omitempty"` // HA group the account is served by
 }
 
 var (
@@ -206,11 +207,30 @@ func MergeClusterUsers(local []map[string]any) ClusterUsersResult {
 	out := ClusterUsersResult{Rows: []map[string]any{}, Warnings: []string{}}
 	cfg := GetClusterConfig()
 	index := map[string]ClusterAccount{}
+	// Accounts of HA groups exist on every member: list them once, from the member
+	// that holds their databases, mail and zone.
+	groupHome := haAccountHome()
+	keep := func(row map[string]any, server string) bool {
+		u, _ := row["username"].(string)
+		h, ok := groupHome[u]
+		if !ok {
+			return true
+		}
+		f := strings.SplitN(h, "|", 3)
+		if f[0] != server {
+			return false
+		}
+		row["group_id"], row["group_name"] = f[1], f[2]
+		return true
+	}
 	for _, r := range local {
+		if !keep(r, ClusterLocalID) {
+			continue
+		}
 		r["node_id"], r["node_name"] = ClusterLocalID, cfg.Name
 		u, _ := r["username"].(string)
 		d, _ := r["main_domain"].(string)
-		index[u] = ClusterAccount{Node: ClusterLocalID, MainDomain: d}
+		index[u] = ClusterAccount{Node: ClusterLocalID, MainDomain: d, Group: groupOf(groupHome, u)}
 		out.Rows = append(out.Rows, r)
 	}
 	nodes := readClusterNodes()
@@ -242,10 +262,13 @@ func MergeClusterUsers(local []map[string]any) ClusterUsersResult {
 			continue
 		}
 		for _, row := range r.rows {
+			if !keep(row, r.n.ID) {
+				continue
+			}
 			row["node_id"], row["node_name"] = r.n.ID, r.n.Name
 			u, _ := row["username"].(string)
 			d, _ := row["main_domain"].(string)
-			index[u] = ClusterAccount{Node: r.n.ID, MainDomain: d}
+			index[u] = ClusterAccount{Node: r.n.ID, MainDomain: d, Group: groupOf(groupHome, u)}
 			out.Rows = append(out.Rows, row)
 		}
 	}
@@ -568,3 +591,10 @@ func uidTaken(id int) bool {
 
 // UIDTaken is uidTaken for the provisioning step.
 func UIDTaken(id int) bool { return uidTaken(id) }
+
+func groupOf(home map[string]string, user string) string {
+	if h, ok := home[user]; ok {
+		return strings.SplitN(h, "|", 3)[1]
+	}
+	return ""
+}

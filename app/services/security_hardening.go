@@ -28,6 +28,8 @@ var panelPrivateTrees = []struct {
 		"redis":   true, // account Redis configs: root:<account> 0640
 		"fpm":     true, // read by the FPM masters (root)
 		"ssl":     true, // certificates; private keys are already 0600
+		// Suspension flags: nginx/apache (www-data) test for them on every request.
+		"account-flags": true,
 	}},
 	{"/var/lib/akpanel", 0711, true, map[string]bool{
 		"pma-sso": true, "adminer-sso": true, "webmail-sso": true, // root:www-data 0770

@@ -28,6 +28,12 @@ func GetUserOrchestrator() *UserProvisioningOrchestrator {
 	return userOrchestrator
 }
 
+// haSecondarySkip are the steps that run once per group (on its first server).
+var haSecondarySkip = map[string]bool{
+	"CreateDBUsers": true, "CreateFTPAccount": true, "CreateDNSZone": true,
+	"IssueWildcardSSL": true, "CreateMailbox": true,
+}
+
 func (o *UserProvisioningOrchestrator) buildSteps() []UserStep {
 	return []UserStep{
 		&ValidateUserPlanStep{},
@@ -82,6 +88,10 @@ func (o *UserProvisioningOrchestrator) ProvisionUser(ctx context.Context, plan *
 
 	for i, step := range steps {
 		pct := (i * 100) / total
+		if plan.HASecondary && haSecondarySkip[step.Name()] {
+			_ = tasks.GetRegistry().UpdateProgress(plan.TaskID, step.Name(), pct, "Skipped on this group member: "+step.Name())
+			continue
+		}
 		_ = tasks.GetRegistry().UpdateProgress(plan.TaskID, step.Name(), pct, fmt.Sprintf("Running step: %s", step.Name()))
 
 		if err := step.Execute(ctx, plan); err != nil {

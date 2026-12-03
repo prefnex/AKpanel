@@ -87,6 +87,9 @@ func (c *ClusterController) Op(ctx http.Context) http.Response {
 			return secFail(ctx, err)
 		}
 		return secOK(ctx, "Saved.", nil)
+	case "cert-sync":
+		services.SyncHACerts(true)
+		return secOK(ctx, "Group accounts' certificates copied to every member that needed them.", nil)
 	case "dns-sync":
 		services.SyncClusterDNS(true)
 		st := services.GetClusterDNSStatus()
@@ -94,6 +97,16 @@ func (c *ClusterController) Op(ctx http.Context) http.Response {
 			return secFail(ctx, fmt.Errorf("%s", st.LastError))
 		}
 		return secOK(ctx, "Every server now serves every zone of the cluster.", nil)
+	case "wg-on":
+		if err := services.SyncClusterWG(); err != nil {
+			return secFail(ctx, err)
+		}
+		return secOK(ctx, "Private network on: the servers talk over an encrypted WireGuard mesh.", nil)
+	case "wg-off":
+		if err := services.DisableClusterWG(); err != nil {
+			return secFail(ctx, err)
+		}
+		return secOK(ctx, "Private network off.", nil)
 	case "poll":
 		services.PollClusterNodesNow()
 		return secOK(ctx, "Checked every server.", nil)
@@ -119,6 +132,60 @@ func (c *ClusterController) SaveGroup(ctx http.Context) http.Response {
 	return secOK(ctx, "Group saved.", g)
 }
 
+// POST /api/cluster/dns/servers — {servers: [ids]}: the servers that answer DNS
+// (empty = every server of the cluster).
+func (c *ClusterController) DNSServers(ctx http.Context) http.Response {
+	var req struct {
+		Servers []string `json:"servers"`
+	}
+	if r := bindOr400(ctx, &req); r != nil {
+		return r
+	}
+	if err := services.SetClusterDNSServers(req.Servers); err != nil {
+		return secFail(ctx, err)
+	}
+	if len(req.Servers) == 0 {
+		return secOK(ctx, "Every server answers DNS again.", nil)
+	}
+	return secOK(ctx, "DNS servers saved; the cluster's DNS is being updated.", nil)
+}
+
+// POST /api/cluster/groups/promote — {id, server}: make a replica the group's data server
+// by hand (the data server must be down).
+func (c *ClusterController) PromoteReplica(ctx http.Context) http.Response {
+	var req struct {
+		ID     string `json:"id"`
+		Server string `json:"server"`
+	}
+	if r := bindOr400(ctx, &req); r != nil {
+		return r
+	}
+	if err := services.PromoteHAReplica(req.ID, req.Server); err != nil {
+		return secFail(ctx, err)
+	}
+	return secOK(ctx, "The replica is the data server now; the other servers follow it.", nil)
+}
+
+// GET /api/cluster/ha/local — the failover state of the groups this server is part of.
+func (c *ClusterController) HALocal(ctx http.Context) http.Response {
+	return secOK(ctx, "", services.GetHALocalStatus())
+}
+
+// POST /api/cluster/ha/promote — {group}: promote this server's replica (when the primary
+// panel cannot be reached).
+func (c *ClusterController) HAPromoteHere(ctx http.Context) http.Response {
+	var req struct {
+		Group string `json:"group"`
+	}
+	if r := bindOr400(ctx, &req); r != nil {
+		return r
+	}
+	if err := services.PromoteHAHere(req.Group); err != nil {
+		return secFail(ctx, err)
+	}
+	return secOK(ctx, "This server is the group's data server now.", nil)
+}
+
 // POST /api/cluster/groups/delete — {id}
 func (c *ClusterController) DeleteGroup(ctx http.Context) http.Response {
 	var req struct {
@@ -131,4 +198,35 @@ func (c *ClusterController) DeleteGroup(ctx http.Context) http.Response {
 		return secFail(ctx, err)
 	}
 	return secOK(ctx, "Group deleted.", nil)
+}
+
+// POST /api/cluster/groups/build — {id}: build the group's shared storage (a task).
+func (c *ClusterController) BuildGroup(ctx http.Context) http.Response {
+	var req struct {
+		ID string `json:"id"`
+	}
+	if r := bindOr400(ctx, &req); r != nil {
+		return r
+	}
+	id, err := services.BuildHAGroupStorage(req.ID)
+	return taskStarted(ctx, id, err)
+}
+
+// POST /api/cluster/groups/teardown — {id}: stop the shared storage (data is kept).
+func (c *ClusterController) TeardownGroup(ctx http.Context) http.Response {
+	var req struct {
+		ID string `json:"id"`
+	}
+	if r := bindOr400(ctx, &req); r != nil {
+		return r
+	}
+	if err := services.TeardownHAGroupStorage(req.ID); err != nil {
+		return secFail(ctx, err)
+	}
+	return secOK(ctx, "Shared storage stopped; the files are kept.", nil)
+}
+
+// GET /api/cluster/wg — the private network.
+func (c *ClusterController) WG(ctx http.Context) http.Response {
+	return secOK(ctx, "", services.GetWGStatus())
 }

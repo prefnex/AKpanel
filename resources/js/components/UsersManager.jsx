@@ -76,6 +76,7 @@ export default function UsersManager({ showToast }) {
   // Multi-server cluster (primary): accounts come from every server; new ones are placed.
   const [clusterInfo, setClusterInfo] = useState({ on: false, warnings: [] });
   const [placement, setPlacement] = useState([]);
+  const [haGroups, setHAGroups] = useState([]);
 
   // Null until the server reports whether per-user IPv6 allocation is switched on.
   const [ipv6Offer, setIpv6Offer] = useState(null);
@@ -111,6 +112,10 @@ export default function UsersManager({ showToast }) {
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => setPlacement(j?.data || []))
       .catch(() => setPlacement([]));
+    fetch('/api/cluster/groups')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => setHAGroups((j?.data || []).filter((g) => g.status === 'ready')))
+      .catch(() => setHAGroups([]));
   }, [clusterInfo.on, isCreateOpen, formData.package_id]);
 
   const fetchIpv6Offer = async () => {
@@ -645,7 +650,7 @@ export default function UsersManager({ showToast }) {
                       </td>
                       {clusterInfo.on && (
                         <td className="py-3 px-3">
-                          <span className={u.node_offline ? 'text-red-400' : 'text-zinc-300'}>{u.node_name || '—'}</span>
+                          <span className={u.node_offline ? 'text-red-400' : 'text-zinc-300'}>{u.group_name ? `Group: ${u.group_name}` : (u.node_name || '—')}</span>
                           {u.node_offline && <span className="block text-[10px] text-red-400">not answering</span>}
                         </td>
                       )}
@@ -900,7 +905,19 @@ export default function UsersManager({ showToast }) {
                       {c.name}{c.region ? ` · ${c.region}` : ''}{c.reason ? ` — ${c.reason}` : ''}
                     </option>
                   ))}
+                  {haGroups.length > 0 && (
+                    <optgroup label="High-availability groups">
+                      {haGroups.map((g) => (
+                        <option key={g.id} value={`group:${g.id}`}>
+                          Group: {g.name} ({(g.members || []).length} servers{g.region ? ` · ${g.region}` : ''})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
+                {formData.node.startsWith('group:') && (
+                  <p className="text-[11px] text-amber-300/90">The account is served by every server of the group: its files are on the group's shared storage, its databases on the group's database, and its domain answers with the servers that pass the health check.</p>
+                )}
                 <p className="text-[11px] text-zinc-500">Automatic picks the server with the most free disk and memory and the least load, by weight (Servers page). An account on another server uses that server's own IP.</p>
               </div>
             )}

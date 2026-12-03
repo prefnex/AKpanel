@@ -66,3 +66,18 @@ func TestRBLTestAddress(t *testing.T) {
 		t.Fatalf("127.0.0.1 listed: %+v", r)
 	}
 }
+
+func TestIsWebRecord(t *testing.T) {
+	for _, c := range []struct {
+		typ, name string
+		want      bool
+	}{
+		{"A", "example.com", true}, {"A", "www.example.com", true}, {"CNAME", "shop.example.com", true},
+		{"A", "mail.example.com", false}, {"A", "ftp.example.com", false}, {"MX", "example.com", false},
+		{"TXT", "example.com", false}, {"CNAME", "_dmarc.example.com", false}, {"A", "@", true},
+	} {
+		if got := isWebRecord(c.typ, c.name, "example.com"); got != c.want {
+			t.Fatalf("%s %s: %v", c.typ, c.name, got)
+		}
+	}
+}

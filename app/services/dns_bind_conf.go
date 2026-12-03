@@ -145,12 +145,20 @@ func soaSerial(dump string) (uint64, bool) {
 
 // rndc runs one rndc command; the error carries its output.
 func rndc(args ...string) error {
+	// With GeoDNS views a zone is listed in several views: name the default one, where
+	// the panel's zones live (rndc refuses "found in multiple views" otherwise).
+	if len(args) == 2 && rndcZoneCommands[args[0]] && geoViewsActive() {
+		args = append(args, "IN", geoDefaultView)
+	}
 	out, err := exec.Command("rndc", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("rndc %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
 	}
 	return nil
 }
+
+var rndcZoneCommands = map[string]bool{"freeze": true, "thaw": true, "reload": true, "sync": true, "notify": true,
+	"retransfer": true, "refresh": true, "zonestatus": true}
 
 // RepairBindStanzas moves zone files left in /etc/bind/zones by older releases to
 // /var/lib/bind/zones and brings every zone's stanza in line with bindZoneBlock. Without
@@ -196,8 +204,10 @@ func (s *DNSService) RepairBindStanzas() (int, error) {
 	if err := os.WriteFile(namedLocalConf, []byte(conf), 0o644); err != nil {
 		return 0, err
 	}
+	refreshGeoViews()
 	if out, err := exec.Command("named-checkconf").CombinedOutput(); err != nil {
 		_ = os.WriteFile(namedLocalConf, b, 0o644)
+		refreshGeoViews()
 		return 0, fmt.Errorf("named-checkconf: %s", strings.TrimSpace(string(out)))
 	}
 	// A loaded zone whose file moved is only picked up cleanly by a restart.

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Copy, Crown, Globe, Link2, Loader2, LogOut, Plus, RefreshCw, Save, Server, Trash2, Unplug } from 'lucide-react';
+import { Copy, Crown, Globe, Link2, Loader2, Lock, LogOut, Plus, RefreshCw, Save, Server, Trash2, Unplug } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
@@ -151,6 +151,42 @@ function DNSCard({ dns, isPrimary, onSync, busy }) {
   );
 }
 
+/** WGCard: the cluster's encrypted private network. */
+function WGCard({ onOp, busy }) {
+  const q = useQuery({ queryKey: ['cluster', 'wg'], queryFn: () => api.get('/api/cluster/wg').then((r) => r.data), refetchInterval: 30000 });
+  const w = q.data;
+  if (!w) return null;
+  const now = Date.now() / 1000;
+  return (
+    <Card className="space-y-3 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <p className="flex items-center gap-2 font-semibold"><Lock className="h-4 w-4 text-muted-foreground" />Private network {w.enabled ? <Badge variant="success">On</Badge> : <Badge variant="muted">Off</Badge>}</p>
+          <p className="text-xs text-muted-foreground">An encrypted WireGuard mesh between every server (10.88.0.0/24, UDP 51888). Group files, databases and sessions travel over it instead of the public network; only servers holding a cluster key can use it.</p>
+        </div>
+        <div className="flex gap-2">
+          <Button size="sm" onClick={() => onOp(w.enabled ? 'wg-on' : 'wg-on')} disabled={busy}>{busy ? <Loader2 className="animate-spin" /> : <Lock />}{w.enabled ? 'Sync' : 'Turn on'}</Button>
+          {w.enabled && <Button size="sm" variant="ghost" onClick={() => onOp('wg-off')} disabled={busy}>Turn off</Button>}
+        </div>
+      </div>
+      {w.enabled && (
+        <div className="grid gap-2 sm:grid-cols-3">
+          {w.members.map((m) => {
+            const fresh = m.self || (m.last_handshake && now - m.last_handshake < 180);
+            return (
+              <div key={m.server} className="rounded-md border p-2 text-xs">
+                <p className="flex items-center justify-between font-medium">{m.name}<span className={cn('h-2 w-2 rounded-full', fresh ? 'bg-success' : 'bg-destructive')} /></p>
+                <p className="font-mono text-muted-foreground">{m.address} · {m.endpoint}</p>
+                <p className="text-muted-foreground">{m.self ? 'this server' : m.last_handshake ? `handshake ${Math.round(now - m.last_handshake)}s ago` : 'no handshake yet'}</p>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 /** ServersPage: the multi-server cluster (create, join, add, remove, health). */
 export default function ServersPage() {
   const qc = useQueryClient();
@@ -232,6 +268,7 @@ export default function ServersPage() {
         />
       )}
 
+      {cfg.role === 'primary' && <WGCard busy={busy} onOp={(name) => op.mutate({ name })} />}
       {cfg.role !== 'standalone' && <DNSCard dns={d.dns} isPrimary={cfg.role === 'primary'} busy={busy} onSync={() => op.mutate({ name: 'dns-sync' })} />}
 
       {cfg.role === 'primary' && (

@@ -182,7 +182,7 @@ export default function DashboardPage({ websitesCount = 0 }) {
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-base">Network · {s?.network?.interface || '—'}</CardTitle>
-            <CardDescription>Throughput in KB/s</CardDescription>
+            <CardDescription>Live throughput of the server's network cards (chart in KB/s)</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
@@ -195,6 +195,16 @@ export default function DashboardPage({ websitesCount = 0 }) {
                 <p className="mt-1 text-lg font-semibold tabular">{s?.network?.upload_speed_str || '—'}</p>
               </div>
             </div>
+            {s?.network?.interfaces?.length > 1 && (
+              <div className="space-y-1 text-xs text-muted-foreground">
+                {s.network.interfaces.map((nic) => (
+                  <div key={nic.name} className="flex items-center justify-between gap-2">
+                    <span className="font-mono">{nic.name}</span>
+                    <span className="tabular">↓ {nic.download_speed_str} · ↑ {nic.upload_speed_str}</span>
+                  </div>
+                ))}
+              </div>
+            )}
             {history.length < 2 ? (
               <Skeleton className="h-[110px] w-full" />
             ) : (

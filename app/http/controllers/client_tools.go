@@ -147,11 +147,8 @@ func (c *ClientController) Cloudflare(ctx http.Context) http.Response {
 	if errResp != nil {
 		return errResp
 	}
-	st, err := c.clientService.CloudflareStatus(username)
-	if err != nil {
-		return ctx.Response().Success().Json(http.Json{"status": true, "data": st, "warning": err.Error()})
-	}
-	return clientOK(ctx, "", st)
+	// Every domain of the account with its Cloudflare state (not only those already there).
+	return clientOK(ctx, "", services.GetCFOverview(username))
 }
 
 // POST /api/client/cloudflare/connect — {token}

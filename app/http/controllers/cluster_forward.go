@@ -40,14 +40,24 @@ func forwardToAccountServer(ctx goravelhttp.Context) (goravelhttp.Response, bool
 	if username == "" {
 		username = ctx.Request().Query("username", "")
 	}
-	node := services.ClusterAccountNode(username)
-	if node == "" {
-		return nil, false
+	if services.ViaCluster(ctx.Request().Header(services.ClusterViaHeader, "")) {
+		return nil, false // the primary's own call for this server's copy of the account
 	}
 	r := ctx.Request().Origin()
 	path := r.URL.Path
 	if r.URL.RawQuery != "" {
 		path += "?" + r.URL.RawQuery
+	}
+	if g, home, ok := services.ClusterGroupAccount(username); ok {
+		status, resp, err := services.ForwardGroupAccount(g, home, username, r.Method, path, raw)
+		if err != nil {
+			return ctx.Response().Status(502).Json(goravelhttp.Json{"status": "error", "message": err.Error()}), true
+		}
+		return ctx.Response().Status(status).Data("application/json", resp), true
+	}
+	node := services.ClusterAccountNode(username)
+	if node == "" {
+		return nil, false
 	}
 	// Package changes need the package to exist on that server.
 	if strings.HasSuffix(r.URL.Path, "/change-package") || strings.HasSuffix(r.URL.Path, "/update") {

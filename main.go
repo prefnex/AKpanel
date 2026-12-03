@@ -269,6 +269,18 @@ var Version = "dev"
 
 func main() {
 	services.PanelVersion = Version
+	if len(os.Args) > 1 && os.Args[1] == "--version" {
+		fmt.Println(Version)
+		return
+	}
+	if len(os.Args) > 2 && os.Args[1] == "--apply-update" {
+		// Second half of a self-update, run outside the akpanel service (panel_update_apply.go).
+		if err := services.ApplyPanelUpdate(os.Args[2]); err != nil {
+			log.Printf("update: %v", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--security-reset" {
 		// Lockout recovery: turns off the admin IP allowlist and root two-factor sign-in.
 		if err := services.ResetAdminAccessSecurity(); err != nil {
@@ -315,6 +327,7 @@ func main() {
 	_ = facades.Artisan().Call("migrate")
 	go services.StartPanelDBReplica()
 	go services.RepairOnBoot()
+	go services.StartPanelUpdater()
 
 	log.Println("👑 [AKpanel] Starting Goravel Core Backend Engine on 127.0.0.1:2088...")
 	app.Start()
