@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, Users, Package, Globe, Network, Mail, Server, ShieldCheck, Code2,
   Database, FolderTree, SquareTerminal, Flame, Settings, LayoutTemplate, GitBranch, ArchiveRestore,
-  Boxes, ShieldHalf, KeyRound, ScanSearch, Wrench, ServerCog, Cloud, ArrowUpCircle,
+  Boxes, ShieldHalf, KeyRound, ScanSearch, Wrench, ServerCog, Cloud, ArrowUpCircle, Bell,
 } from 'lucide-react';
 
 // Single source of truth for admin navigation: sidebar, breadcrumbs and ⌘K palette.
@@ -115,6 +115,7 @@ export const adminNav = [
     items: [
       { title: 'Updates & maintenance', url: '/maintenance', icon: Wrench },
       { title: 'AKpanel updates', url: '/panel-updates', icon: ArrowUpCircle },
+      { title: 'Notifications', url: '/notifications', icon: Bell },
       { title: 'Backups', url: '/backups', icon: ArchiveRestore },
       { title: 'File manager', url: '/filemanager/standalone', icon: FolderTree, newTab: true },
       { title: 'Terminal', url: '/terminal', icon: SquareTerminal },

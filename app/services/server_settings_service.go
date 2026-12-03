@@ -206,6 +206,23 @@ func (s *ServerSettingsService) SaveSettings(settings ServerSettings) error {
 	return nil
 }
 
+// SetContactEmail changes only the administrator's e-mail (notifications, certificates).
+func (s *ServerSettingsService) SetContactEmail(email string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	settings, err := readServerSettingsFile()
+	if err != nil {
+		return err
+	}
+	settings.AdminEmail = email
+	settings.UpdatedAt = time.Now().Format(time.RFC3339)
+	b, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(s.filePath, b, 0644)
+}
+
 // SyncDNSSettings mirrors values edited from the dedicated DNS screen without
 // writing DNS again. This keeps both screens coherent while preserving DNS-only
 // settings such as DNSSEC and Cloudflare credentials.

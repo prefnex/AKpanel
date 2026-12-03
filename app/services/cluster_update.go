@@ -49,7 +49,7 @@ func handleClusterUpdate(w http.ResponseWriter, r *http.Request) {
 		writeClusterJSON(w, 200, map[string]any{"ok": true, "already": true})
 		return
 	}
-	id, err := StartPanelUpdate(req.Tag, false)
+	id, err := startPanelUpdate(req.Tag, false, "cluster")
 	if err != nil {
 		clusterErr(w, 409, err.Error())
 		return
@@ -94,7 +94,7 @@ func inHAGroup(id string) bool {
 	return false
 }
 
-func clusterClusterNodeVersions() []ClusterNodeVersion {
+func clusterNodeVersions() []ClusterNodeVersion {
 	dbs := haDatabaseServers()
 	var out []ClusterNodeVersion
 	for _, n := range readClusterNodes() {
@@ -190,19 +190,19 @@ func runClusterRollout(taskID, tag string) {
 	for i, n := range todo {
 		base := 5 + 90*i/len(todo)
 		if n.Status != "online" {
-			_ = reg.Fail(taskID, n.Name+" is offline", fmt.Sprintf("✗ %s is offline: stopping here", n.Name))
+			rolloutFail(taskID, tag, n.Name+" is offline", fmt.Sprintf("✗ %s is offline: stopping here", n.Name))
 			return
 		}
 		if peers, isDB := dbs[n.ID]; isDB {
 			if bad := offlinePeers(peers); len(bad) > 0 {
-				_ = reg.Fail(taskID, fmt.Sprintf("%s: other database servers of its group are offline (%v)", n.Name, bad),
+				rolloutFail(taskID, tag, fmt.Sprintf("%s: other database servers of its group are offline (%v)", n.Name, bad),
 					fmt.Sprintf("✗ Not updating %s while %v are offline: its group would lose its database servers", n.Name, bad))
 				return
 			}
 		}
 		say(base, fmt.Sprintf("[%d/%d] %s: installing %s…", i+1, len(todo), n.Name, tag))
 		if err := updateOneNode(n, tag, func(m string) { say(-1, n.Name+": "+m) }); err != nil {
-			_ = reg.Fail(taskID, n.Name+": "+err.Error(), fmt.Sprintf("✗ %s: %v — stopping the rollout", n.Name, err))
+			rolloutFail(taskID, tag, n.Name+": "+err.Error(), fmt.Sprintf("✗ %s: %v — stopping the rollout", n.Name, err))
 			PollClusterNodesNow()
 			return
 		}
@@ -214,6 +214,14 @@ func runClusterRollout(taskID, tag string) {
 	}
 	PollClusterNodesNow()
 	_ = reg.Complete(taskID, fmt.Sprintf("✓ Every server runs %s", tag))
+	Notify("cluster_update", SevInfo, "Cluster servers updated to "+tag,
+		fmt.Sprintf("%d server(s) were updated to %s, one at a time. Every server of the cluster now runs %s.", len(todo), tag, tag))
+}
+
+func rolloutFail(taskID, tag, errMsg, line string) {
+	_ = tasks.GetRegistry().Fail(taskID, errMsg, line)
+	Notify("cluster_update", SevCritical, "Cluster update to "+tag+" stopped",
+		fmt.Sprintf("Rolling the cluster servers to %s stopped: %s\n\nServers already updated stay on %s; the rest keep their version. Fix the cause and start it again from Server → AKpanel updates.", tag, errMsg, tag))
 }
 
 func offlinePeers(ids []string) []string {

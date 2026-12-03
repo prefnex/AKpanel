@@ -62,6 +62,7 @@ func Web() {
 	registerMailGuardRoutes(controllers.NewMailGuardController())
 	registerClusterRoutes(controllers.NewClusterController())
 	registerPanelUpdateRoutes(controllers.NewPanelUpdateController())
+	registerNotificationsRoutes(controllers.NewNotificationsController())
 	registerCloudflareRoutes(controllers.NewCloudflareAdminController())
 	registerFilesRoutes(filesController)
 	registerFirewallRoutes(securityController)

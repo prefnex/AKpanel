@@ -577,6 +577,10 @@ func PollClusterNodesNow() {
 		if r.err != nil {
 			list[i].Error = r.err.Error()
 			if now-list[i].LastSeen > int64(clusterOfflineAge.Seconds()) {
+				if list[i].Status == "online" {
+					Notify("node_offline", SevCritical, "Cluster server "+list[i].Name+" is not answering",
+						fmt.Sprintf("%s (%s) has not answered the primary for %s.\n\nLast error: %s", list[i].Name, list[i].Address, clusterOfflineAge, r.err.Error()))
+				}
 				list[i].Status = "offline"
 			}
 			continue

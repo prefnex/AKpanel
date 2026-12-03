@@ -50,7 +50,7 @@ const (
 	updateDefaultAPI   = "https://api.github.com/repos/prefnex/AKpanel"
 	updateBinPath      = "/usr/local/bin/akpanel"
 	updateAppDir       = "/opt/akpanel"
-	updateCheckEvery   = 6 * time.Hour
+	updateCheckEvery   = 5 * time.Minute
 	updateMaxBundle    = 400 << 20
 	updateTaskKind     = "panel_update"
 )
@@ -108,6 +108,8 @@ type updateState struct {
 	Pending    *pendingUpdate `json:"pending,omitempty"`
 	Last       *UpdateResult  `json:"last,omitempty"`
 	Rollout    string         `json:"rollout_task,omitempty"` // last cluster rollout task
+	ETag       string         `json:"etag,omitempty"`         // of the last "latest release" answer
+	Notified   string         `json:"notified,omitempty"`     // release the administrator was told about
 }
 
 // UpdateStatus is what the updates page shows.
@@ -278,11 +280,25 @@ func fetchRelease(tag string) (*ReleaseInfo, error) {
 	req, _ := http.NewRequest("GET", url, nil)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "AKpanel-updater")
+	st := readUpdateState()
+	// Checked every few minutes: ask "changed since?" (a 304 does not count against GitHub's
+	// rate limit for unauthenticated clients).
+	if tag == "" && st.ETag != "" && st.Latest != nil {
+		req.Header.Set("If-None-Match", st.ETag)
+	}
 	resp, err := updateHTTP.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("release server: %v", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified && tag == "" && st.Latest != nil {
+		return st.Latest, nil
+	}
+	if tag == "" {
+		if et := resp.Header.Get("ETag"); et != "" && resp.StatusCode == 200 {
+			defer changeUpdateState(func(st *updateState) { st.ETag = et })
+		}
+	}
 	if resp.StatusCode == 404 {
 		return nil, fmt.Errorf("no published release %s", tag)
 	}
@@ -359,7 +375,7 @@ func GetUpdateStatus() UpdateStatus {
 		out.Busy, out.TaskID = true, id
 	}
 	if cfg.Role == "primary" {
-		out.Nodes = clusterClusterNodeVersions()
+		out.Nodes = clusterNodeVersions()
 	}
 	return out
 }
@@ -380,8 +396,14 @@ func currentUpdateTask() string {
 
 // ── Install, first half ──────────────────────────────────────────────────────
 
-// StartPanelUpdate installs the release tag ("" = the latest) in the background.
+// StartPanelUpdate installs the release tag ("" = the latest) in the background, started
+// by the administrator.
 func StartPanelUpdate(tag string, rollNodes bool) (string, error) {
+	return startPanelUpdate(tag, rollNodes, "manual")
+}
+
+// startPanelUpdate: trigger is manual | automatic | cluster.
+func startPanelUpdate(tag string, rollNodes bool, trigger string) (string, error) {
 	updateMu.Lock()
 	defer updateMu.Unlock()
 	if updateBusy != "" {
@@ -405,6 +427,9 @@ func StartPanelUpdate(tag string, rollNodes bool) (string, error) {
 		return "", err
 	}
 	updateBusy = t.ID
+	how := map[string]string{"manual": "started by an administrator", "automatic": "automatic update (Server → AKpanel updates)", "cluster": "started by the cluster's primary server"}[trigger]
+	Notify("update_started", SevInfo, fmt.Sprintf("Updating AKpanel %s → %s", PanelVersion, label),
+		fmt.Sprintf("AKpanel is installing %s (running %s): %s.\n\nThe panel restarts for about half a minute; sites, mail and databases keep running. If the new version does not come up, the current one is restored automatically. You will get another message when it is done.", label, PanelVersion, how))
 	go func() {
 		err := runPanelUpdate(t.ID, tag, rollNodes)
 		updateMu.Lock()
@@ -412,6 +437,8 @@ func StartPanelUpdate(tag string, rollNodes bool) (string, error) {
 		updateMu.Unlock()
 		if err != nil {
 			_ = tasks.GetRegistry().Fail(t.ID, err.Error(), "✗ "+err.Error())
+			Notify("update_failed", SevWarning, fmt.Sprintf("AKpanel update to %s did not start", label),
+				fmt.Sprintf("Nothing was changed: AKpanel %s is still running.\n\nReason: %s", PanelVersion, err.Error()))
 			changeUpdateState(func(st *updateState) {
 				st.Last = &UpdateResult{TaskID: t.ID, From: PanelVersion, Tag: tag, Status: "failed", Error: err.Error(), Finished: time.Now().Unix()}
 			})
@@ -794,10 +821,16 @@ func followUpdateHelper() {
 				switch res.Status {
 				case "ok":
 					_ = reg.Complete(p.TaskID, "✓ AKpanel "+p.To+" is running")
+					Notify("update_done", SevInfo, "AKpanel updated to "+p.To,
+						fmt.Sprintf("AKpanel %s → %s: installed, restarted and answering.\n\nThe previous version is kept in %s/previous until the next update.", p.From, p.To, updateWorkDir))
 				case "rolled_back":
 					_ = reg.Fail(p.TaskID, "Rolled back to "+p.From+": "+res.Error, "↩ Rolled back to "+p.From)
+					Notify("update_failed", SevCritical, "AKpanel update to "+p.To+" failed — rolled back to "+p.From,
+						fmt.Sprintf("The new version did not come up, so AKpanel %s was restored and is running again.\n\nReason: %s\n\nAutomatic updates will not retry %s. The installer log is in %s/install.log.", p.From, res.Error, p.To, updateWorkDir))
 				default:
 					_ = reg.Fail(p.TaskID, res.Error, "✗ "+res.Error)
+					Notify("update_failed", SevCritical, "AKpanel update to "+p.To+" failed",
+						fmt.Sprintf("The update and the rollback both had problems; check the server now.\n\n%s\n\nThe installer log is in %s/install.log.", res.Error, updateWorkDir))
 				}
 				changeUpdateState(func(st *updateState) {
 					st.Pending, st.Last = nil, &res
@@ -836,10 +869,11 @@ func StartPanelUpdater() {
 	}
 	resumeClusterRollout()
 	go func() {
-		time.Sleep(2 * time.Minute)
+		time.Sleep(time.Minute)
 		for {
 			panelUpdateTick(time.Now())
-			time.Sleep(15 * time.Minute)
+			checkDiskSpace()
+			time.Sleep(time.Minute)
 		}
 	}()
 }
@@ -857,6 +891,7 @@ func panelUpdateTick(now time.Time) {
 			log.Printf("[AKpanel] update available: %s (running %s)", r.Tag, PanelVersion)
 		}
 		st = readUpdateState()
+		notifyUpdateAvailable(s, st)
 	}
 	if s.Mode != "auto" || st.Latest == nil || !updateAvailable(PanelVersion, st.Latest.Tag) || !inUpdateWindow(s, now) {
 		return
@@ -870,7 +905,55 @@ func panelUpdateTick(now time.Time) {
 	if st.Last != nil && st.Last.Tag == st.Latest.Tag && st.Last.Status != "ok" {
 		return
 	}
-	if id, err := StartPanelUpdate(st.Latest.Tag, role == "primary" && s.IncludeNodes); err == nil {
+	if id, err := startPanelUpdate(st.Latest.Tag, role == "primary" && s.IncludeNodes, "automatic"); err == nil {
 		log.Printf("[AKpanel] automatic update to %s started (task %s)", st.Latest.Tag, id)
+	}
+}
+
+// notifyUpdateAvailable tells the administrator about a new release once (nodes stay quiet:
+// their primary updates them).
+func notifyUpdateAvailable(s UpdateSettings, st updateState) {
+	if st.Latest == nil || !updateAvailable(PanelVersion, st.Latest.Tag) || st.Notified == st.Latest.Tag || GetClusterConfig().Role == "node" {
+		return
+	}
+	tag := st.Latest.Tag
+	changeUpdateState(func(st *updateState) { st.Notified = tag })
+	what := "Install it from Server → AKpanel updates."
+	if s.Mode == "auto" {
+		what = "It will be installed automatically"
+		if s.WindowStart != "" {
+			what += fmt.Sprintf(" in the maintenance window (%s–%s server time)", s.WindowStart, s.WindowEnd)
+		}
+		what += "; you will get a message when it starts and when it is done."
+	}
+	notes := strings.TrimSpace(st.Latest.Notes)
+	if len(notes) > 3000 {
+		notes = notes[:3000] + "\n…"
+	}
+	Notify("update_available", SevInfo, "AKpanel "+tag+" is available",
+		fmt.Sprintf("A new AKpanel release is out: %s (this server runs %s).\n%s\n\n%s\n\n%s", tag, PanelVersion, what, notes, st.Latest.URL))
+}
+
+var diskWarned = map[string]time.Time{}
+
+// checkDiskSpace warns (at most once a day per mount) when a disk is 90% full.
+func checkDiskSpace() {
+	for _, mnt := range []string{"/", "/home", "/var"} {
+		var st syscall.Statfs_t
+		if syscall.Statfs(mnt, &st) != nil || st.Blocks == 0 {
+			continue
+		}
+		used := 100 - int(st.Bavail*100/st.Blocks)
+		if used < 90 || time.Since(diskWarned[fmt.Sprint(st.Fsid)]) < 24*time.Hour {
+			continue
+		}
+		diskWarned[fmt.Sprint(st.Fsid)] = time.Now()
+		free := float64(st.Bavail) * float64(st.Bsize) / (1 << 30)
+		sev := SevWarning
+		if used >= 97 {
+			sev = SevCritical
+		}
+		Notify("disk_low", sev, fmt.Sprintf("Disk %s is %d%% full", mnt, used),
+			fmt.Sprintf("%s has %.1f GB free (%d%% used). When it fills up, mail, databases and sites stop writing.\n\nClean up from Server → Updates & maintenance → Disk.", mnt, free, used))
 	}
 }

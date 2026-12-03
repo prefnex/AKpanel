@@ -63,7 +63,7 @@ export default function PanelUpdatePage() {
     <div className="space-y-6">
       <PageHeader
         title="AKpanel updates"
-        description="New releases are checked every 6 hours. Installing one verifies its checksum, keeps the current version, restarts the panel and rolls back by itself if the new version does not come up."
+        description="New releases are checked every 5 minutes. Installing one verifies its checksum, keeps the current version, restarts the panel and rolls back by itself if the new version does not come up."
         actions={<Button variant="outline" onClick={() => op.mutate({ name: 'check' })} disabled={op.isPending}><RefreshCw />Check now</Button>}
       />
 

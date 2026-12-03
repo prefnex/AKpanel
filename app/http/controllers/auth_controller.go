@@ -42,6 +42,7 @@ func (c *AuthController) Login(ctx goravelhttp.Context) goravelhttp.Response {
 	limiter := services.GetLoginLimiter()
 	ip := requestIP(ctx)
 	if ok, wait := limiter.Allowed("admin", ip, req.Username); !ok {
+		services.NotifyLoginBlocked("admin", ip, req.Username, wait)
 		return tooManyAttempts(ctx, wait)
 	}
 
@@ -70,6 +71,7 @@ func (c *AuthController) Login(ctx goravelhttp.Context) goravelhttp.Response {
 		return ctx.Response().Status(500).Json(goravelhttp.Json{"status": false, "message": "Failed to create a session"})
 	}
 	services.RecordLogin(services.LoginEvent{Scope: "admin", User: "root", IP: ip, UserAgent: ua, OK: true})
+	services.NotifyRootLogin(ip, ua, services.TOTPEnabled("root"))
 
 	setSessionCookie(ctx, "ak_session", token, ttl)
 

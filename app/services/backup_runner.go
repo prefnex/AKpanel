@@ -202,6 +202,15 @@ func executeBackupRun(runID string, job *BackupJob) {
 		lg.log("Finished: " + status)
 		saveRun(run)
 		updateJobAfterRun(job.ID, status)
+		if (status == "failed" || status == "partial") && job.Owner == "root" {
+			tail := run.Log
+			if len(tail) > 15 {
+				tail = tail[len(tail)-15:]
+			}
+			Notify("backup_failed", map[bool]string{true: SevCritical, false: SevWarning}[status == "failed"],
+				fmt.Sprintf("Backup \"%s\" %s", job.Name, map[bool]string{true: "failed", false: "finished with errors"}[status == "failed"]),
+				"Last lines of its log:\n\n"+strings.Join(tail, "\n"))
+		}
 	}
 	if len(targets) == 0 {
 		lg.log("No enabled destination for this job.")

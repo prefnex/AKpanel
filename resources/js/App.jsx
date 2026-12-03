@@ -63,6 +63,7 @@ const SSHPage = lazy(() => import('./components/security/SSHPage'));
 const MalwarePage = lazy(() => import('./components/security/MalwarePage'));
 const MaintenancePage = lazy(() => import('./components/security/MaintenancePage'));
 const PanelUpdatePage = lazy(() => import('./components/security/PanelUpdatePage'));
+const NotificationsPage = lazy(() => import('./components/security/NotificationsPage'));
 const NotFoundPage = lazy(() => import('./components/NotFoundPage'));
 const BackupsPage = lazy(() => import('./pages/admin/backups/BackupsPage'));
 
@@ -322,6 +323,7 @@ export default function App() {
           <Route path="/security/malware" element={<MalwarePage />} />
           <Route path="/maintenance" element={<MaintenancePage />} />
           <Route path="/panel-updates" element={<PanelUpdatePage />} />
+          <Route path="/notifications" element={<NotificationsPage />} />
           <Route path="/firewall" element={<Navigate to="/security/firewall" replace />} />
 
           <Route path="/websites" element={<WebsitesPage onCreate={openCreateSite} />} />
