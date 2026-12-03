@@ -5,6 +5,7 @@ package wsterm
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -43,18 +44,43 @@ func sameOrigin(r *http.Request) bool {
 	return strings.EqualFold(u.Host, r.Host)
 }
 
-// token comes from the session cookie or, for clients that keep it in storage, from the
-// "akpanel.token.<jwt>" subprotocol — never from the URL.
-func token(r *http.Request) (string, string) {
-	if c, err := r.Cookie("ak_session"); err == nil && c.Value != "" {
-		return c.Value, ""
-	}
+// tokens are the credentials a request carries, in the order the rest of the API uses them:
+// the stored token first (sent as the "akpanel.token.<jwt>" subprotocol — never in the
+// URL), then the session cookie. A browser can hold an old cookie (a session that ended, or
+// one from before the server was reinstalled) next to a valid stored token.
+type credential struct{ token, proto string }
+
+func tokens(r *http.Request) []credential {
+	var out []credential
 	for _, p := range websocket.Subprotocols(r) {
 		if strings.HasPrefix(p, "akpanel.token.") {
-			return strings.TrimPrefix(p, "akpanel.token."), p
+			out = append(out, credential{strings.TrimPrefix(p, "akpanel.token."), p})
 		}
 	}
-	return "", ""
+	if c, err := r.Cookie("ak_session"); err == nil && c.Value != "" {
+		out = append(out, credential{c.Value, ""})
+	}
+	return out
+}
+
+// refuse upgrades the connection only to say why it is refused: a browser never sees the
+// status of a failed handshake, only "connection closed" (code 1006).
+func refuse(w http.ResponseWriter, r *http.Request, protos []string, msg string, status int) {
+	log.Printf("[AKpanel] terminal refused for %s: %s", r.RemoteAddr, msg)
+	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	var hdr http.Header
+	if len(protos) > 0 {
+		hdr = http.Header{"Sec-WebSocket-Protocol": {protos[0]}}
+	}
+	conn, err := up.Upgrade(w, r, hdr)
+	if err != nil {
+		http.Error(w, msg, status)
+		return
+	}
+	b, _ := json.Marshal(map[string]string{"t": "error", "d": msg})
+	_ = conn.WriteMessage(websocket.TextMessage, b)
+	_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4000+status%1000, ""), time.Now().Add(time.Second))
+	_ = conn.Close()
 }
 
 type message struct {
@@ -67,18 +93,26 @@ type message struct {
 // Serve upgrades the request and runs one shell for it.
 func Serve(w http.ResponseWriter, r *http.Request, clientIP string) {
 	if !sameOrigin(r) {
+		// Cross-site: no upgrade, so a foreign page learns nothing.
+		log.Printf("[AKpanel] terminal refused for %s: origin %q is not %q", r.RemoteAddr, r.Header.Get("Origin"), r.Host)
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	tok, proto := token(r)
-	if _, ok := services.NewAuthService().ValidateRequest(tok, services.TokenScopeAdmin, clientIP); !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	var tok, proto string
+	for _, c := range tokens(r) {
+		if _, ok := services.NewAuthService().ValidateRequest(c.token, services.TokenScopeAdmin, clientIP); ok {
+			tok, proto = c.token, c.proto
+			break
+		}
+	}
+	if tok == "" {
+		refuse(w, r, websocket.Subprotocols(r), "Your panel session is not valid any more: sign in again.", http.StatusUnauthorized)
 		return
 	}
 	sessionsMu.Lock()
 	if open >= 8 {
 		sessionsMu.Unlock()
-		http.Error(w, "too many terminal sessions", http.StatusTooManyRequests)
+		refuse(w, r, websocket.Subprotocols(r), "Too many terminal sessions are open (8): close one first.", http.StatusTooManyRequests)
 		return
 	}
 	open++
