@@ -4,6 +4,16 @@ All notable changes to AKpanel are listed here. Versions follow [Semantic Versio
 
 ## [Unreleased]
 
+## [v0.7.1] - 2026-12-03
+
+### Fixed
+- **Web terminal refused to connect** ("connection lost or refused") when the browser still
+  held an old `ak_session` cookie, for example from before the server was reinstalled
+  under the same name. The terminal now checks the panel's own sign-in token first, like
+  every other page, and falls back to the cookie. When it does refuse (session ended, too
+  many terminals), it now says why in the terminal and in the panel log, instead of only
+  showing "connection lost".
+
 ## [v0.7.0] - 2026-12-03
 
 ### Added
