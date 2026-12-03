@@ -4,7 +4,22 @@ All notable changes to AKpanel are listed here. Versions follow [Semantic Versio
 
 ## [Unreleased]
 
+## [v0.7.0] - 2026-12-03
+
 ### Added
+- **Panel self-update** (Server → AKpanel updates):
+  - The panel checks the GitHub releases every 6 hours and on demand, and shows when a
+    newer release is out, with its release notes (also as a button in the header).
+  - Choose what happens with a new release: install it automatically (optionally only
+    inside a maintenance window), notify only, or nothing.
+  - Installing downloads the bundle for the server's architecture, checks it against the
+    release's `checksums.txt` and checks the new binary runs. It keeps the current binary
+    and frontend, swaps in the new ones and restarts the panel.
+  - If the new panel does not answer and keep answering, the previous version is put back
+    and restarted on its own. Every step shows in a task you can watch.
+  - On a cluster's primary, the other servers can be brought to the same version, one at
+    a time. Database servers of high-availability groups go last, and only while their
+    partners are online. A server that fails stops the rollout.
 - **Multi-server cluster, phase 1** (Overview → Servers), the base for spreading accounts
   across servers:
   - Any server can start a cluster as its primary. Other AKpanel servers join with a
@@ -56,15 +71,188 @@ All notable changes to AKpanel are listed here. Versions follow [Semantic Versio
   - Each group has at least two web servers in one region and a data server.
   - **Files:** JuiceFS on S3-compatible object storage (AWS S3, R2, Wasabi, MinIO), or
     GlusterFS on the members.
-  - **Databases:** Galera (every server writes; three or more servers), or a primary with
-    replicas (writes on the data server).
+  - **Databases:** a primary with replicas (writes on the data server), or one central
+    database server. Galera is not offered yet: it copies every database of a server,
+    so each server's own panel database would be merged with the others'.
   - The rules are enforced when a group is saved. Bucket keys are stored separately and
     never shown again.
   - Readiness checks per server: online, same PHP versions, web profile and panel
     version, FUSE, disk for the local cache, one region, and an odd number of Galera
     servers.
-  - Building a group comes next: storage, database cluster, shared sessions and DNS
-    failover.
+  - **Build storage** sets up a group's shared files, running each step on its own
+    server over the cluster channel, as a task with progress. Every step can be re-run.
+    - *JuiceFS:* the JuiceFS 1.4.2 binary is installed after its checksum is verified.
+      A metadata store runs on the data server (password protected, append-only, reachable
+      from the members only). The bucket is formatted once, and every member mounts it
+      with a local cache.
+    - *GlusterFS:* one brick per storage member, a volume that replicates across them,
+      and client quorum so a split network cannot let two halves write.
+    - Each member writes a probe file and must read every other member's before the group
+      counts as ready.
+    - *Stop storage* keeps the data: it stays in the bucket, and an old brick is kept
+      aside when rebuilding.
+  - A third storage option: **one dedicated storage server** (NFS) that every web
+    server mounts. A fourth database option: **one central database server** that every
+    web server connects to.
+  - **Build group** now builds the databases and sessions as well:
+    - *Primary with replicas:* binary log and GTID on the data server; each replica is
+      seeded with a consistent dump and then follows the primary. Only the accounts'
+      databases are copied: each server's own panel, webmail and phpMyAdmin databases and
+      its database users stay its own, and its local writes use their own GTID domain.
+    - *One database server:* MariaDB on the data server, reachable by the members.
+    - *Sessions:* a Redis on the data server. Every account gets its own user there,
+      limited to its own session keys.
+    - All of it travels over the private network. MariaDB listens only on localhost and
+      the private address. Firewall rules for the group go to the top of the list,
+      because the panel's own hardening denies some of these ports.
+    - A build cut off by a panel restart is marked as failed and can be run again.
+  - **Accounts in a group** (Users → New account → Server → *Group: …*):
+    - The account's home lives on the group's shared files and is mounted at
+      `/home/<user>` on every member, with the same UID everywhere.
+    - The member that holds the group's databases creates the account in full (files,
+      databases, mail, DNS zone, certificate). Every other member creates only what it
+      needs to serve the sites (Linux user, PHP pool, vhosts).
+    - Its database users are created for every member's private address, and its sites
+      use the data server's private address as the database host (shown on the
+      customer's Databases page; WordPress, Laravel and the other one-click apps use it).
+    - PHP sessions go to the group's Redis (the redis extension is installed for every
+      PHP version), or to the shared home when that is not possible. A visitor stays
+      signed in whichever server answers.
+    - Suspend, unsuspend, password, package, limits and repair apply on every member.
+      Delete first releases the shared home on the other members, so their clean-up
+      cannot touch the files.
+    - The certificate is issued on the account's home member and copied to the others
+      over the cluster channel when it changes (every 10 minutes, or *Copy certificates*).
+    - The Users page lists a group account once, as *Group: <name>*. A group with
+      accounts cannot be taken down.
+  - **Visitor distribution with health checks:** every 30 seconds the primary checks each
+    web server of a built group (with the group's first domain as Host). The group's
+    domains answer with the addresses of the members that are up (round-robin DNS, TTL
+    60). A failed server stops getting visitors within about a minute and comes back once
+    it answers. If every member fails, the records stay as they are.
+  - Cloudflare load balancing as the group's entry is not available yet.
+- **Private network between servers** (Servers page): an encrypted WireGuard mesh between
+  every server (10.88.0.0/24, UDP 51888). Each server's private key stays on it, and the
+  primary hands out addresses and peers. The page shows the last handshake with every
+  peer. Only cluster servers can use the interface.
+- **Network** (Servers & network → Network): a group's whole network as a node canvas, in
+  the order a visitor's request travels: Visitors → DNS → Load balancer → Web servers →
+  Files, Databases and Sessions, with the private network underneath.
+  - Click a node to open its settings panel: its status in plain words, its options, and a
+    **How it works** animation. The animation walks through the request flow: who answers
+    DNS, how health checks take a dead server out, how the local GeoIP database picks a
+    region, what the Cloudflare edge caches and what it forwards, and how files, replicas
+    and sessions are shared. A "who does what" table goes with it.
+  - An option is turned on from its animation the first time ("I understand — use this"),
+    so every option is understood before it is used.
+  - Drag servers from the Servers panel onto DNS, Web servers, Files or Databases. The
+    drop checks the server's roles. The same choices are also available as chips in each
+    node's panel.
+  - Optional nodes are added from **Add nodes**: drag CDN (Cloudflare) or GeoDNS onto the
+    canvas, or click them. Remove them with Delete or the trash button in their panel;
+    removing GeoDNS turns it off. Which optional nodes are on the canvas is saved with
+    the group.
+  - **Templates** suggests whole designs from the connected servers and their roles:
+    web servers that cover for each other, a dedicated database server, dedicated DNS
+    servers, two regions with GeoDNS, and scaling out on object storage. Each template
+    says what it would place where, or why it does not fit yet. A template only fills
+    the canvas; nothing changes until Save.
+  - Nodes that still need something show a warning. GeoDNS while it is off is drawn
+    dashed.
+  - **Test request** plays a request through the current design, node by node, with a
+    caption at each step.
+  - Nodes can be moved, and their positions are saved with the group. **Tidy up**
+    restores the default layout.
+  - The group's domains are set in the Load balancer node. Built groups can still change
+    their name, domains and health check.
+  - Cloudflare load balancing is explained but marked *not available yet*, matching the
+    backend.
+- **Automatic data failover** for server groups whose databases run as a primary with
+  replicas (Network → Databases node).
+  - **One data address.** The sites reach their databases, sessions and JuiceFS file
+    index through one name, `akp-data-<group>`. Every server of the group resolves it in
+    `/etc/hosts` to the current data server. A failover moves the name; no site's
+    configuration changes.
+  - **Live copies on every replica.** Each database replica also keeps live copies of
+    the session Redis and the JuiceFS metadata Redis. The accounts' database users are
+    copied to it every minute, because the `mysql` schema is not replicated.
+  - **Every server votes.** Every server of the group runs a failover agent: the web
+    servers, the database servers, and a **witness**. The witness is a third server
+    outside the group that only votes.
+  - **Who may write.** The data server writes only while a majority of the voters
+    answers it. After 30 s without a majority, it makes MariaDB read-only and pauses
+    metadata writes. Every database server also starts read-only; only the data server's
+    agent makes it writable, once it holds that majority.
+  - **The takeover.** A replica that cannot reach the data server's database for 60 s
+    asks the voters for the next epoch. A voter grants its vote only if it cannot reach
+    the data server either. With a majority, the replica:
+    - applies what it already received;
+    - becomes writable;
+    - makes its Redis copies the primaries;
+    - tells every server, which then points the data address at it.
+  - **The old data server, when it comes back.** It sees the newer epoch, stays
+    read-only, and is seeded again from the new data server.
+  - **Three voters needed.** Automatic failover is on only with three voters or more.
+    With two servers, a dead server and a cut network look the same, so a replica is
+    promoted by hand: **Promote** on the Databases node, or **Promote this server** on
+    the replica's own panel when the primary panel is the server that is down. AKpanel
+    refuses while the old data server's database still answers.
+  - **What can be lost.** Replication is asynchronous, so the last second or so of writes
+    before a crash can be lost.
+  - **Which groups.** The data address is used by groups built with the private network
+    on. Groups built before this release keep their old addresses; take them down and
+    build them again to get failover.
+- **Dedicated DNS servers** (Network → DNS node): choose the servers that answer DNS for
+  the whole cluster, the way a DNS provider such as Cloudflare does, instead of every
+  server.
+  - Only the chosen servers serve the cluster's zones, and the nameserver glue (ns1, ns2)
+    points at them: the first server is ns1, the second ns2.
+  - Every other server keeps mastering its own zones as a hidden primary. It notifies the
+    DNS servers and lets them transfer the zones, but it is no longer a public
+    nameserver.
+  - GeoDNS answers come from the DNS servers.
+  - Each chosen server needs the dns role. With a single DNS server, the panel warns that
+    DNS stops when that server is down.
+  - Choosing no servers goes back to every server answering. The setting is applied with
+    Save or with **Apply to the cluster**, through `POST /api/cluster/dns/servers`.
+- Cluster DNS plans received from the primary are checked before use. GeoDNS view names,
+  their location matches, zone names, peer addresses and the replication key must have
+  their expected form before they reach a file path or `named.conf`.
+- **GeoDNS for server groups** (Network → GeoDNS node): visitors are sent to the
+  group's web servers in their part of the world.
+  - Rules map continents and countries to a region of the group's servers, for example
+    "Africa, Europe → Germany" and "US → USA". Country rules win over continents.
+    Visitors matching no rule get every healthy server.
+  - Every server of the cluster answers the same way. BIND gets one view per location,
+    matched with `geoip` ACLs against a country database kept on the server itself
+    (`/usr/share/GeoIP`), so lookups never leave the server.
+  - The database is DB-IP's free *IP to Country Lite* (CC BY 4.0). It is downloaded when
+    the first GeoDNS group is served and refreshed monthly. A MaxMind GeoLite2 or GeoIP2
+    country file that is already installed is used instead.
+  - The primary turns the rules and each 30-second health round into the answers and
+    ships them with the DNS plan. If every server of a region is down, its visitors get
+    the healthy servers of the other regions.
+  - The default view still holds every zone and answers the server itself and the
+    cluster's servers, so zone transfers, NOTIFY and ACME updates behave as before.
+    Zones added later are listed in every view right away.
+  - GeoDNS needs the health check and web servers in two regions or more. The
+    one-region readiness check does not apply to these groups.
+  - The cluster's TSIG key and peer list moved to `/etc/bind/named.conf.akpanel-cluster-keys`,
+    included at the top of `named.conf`, because a BIND view cannot hold them. Servers
+    move over by themselves on the next DNS sync.
+- **Cloudflare, reworked** (root: Servers & network → Cloudflare; accounts: their own
+  Cloudflare page):
+  - *Create the token on Cloudflare* opens Cloudflare's token page with the needed
+    permissions already selected.
+  - Every domain is listed, including those not on Cloudflare yet. *Add to Cloudflare*
+    creates the zone, copies the server's DNS records, proxies the websites (hides the
+    server's IP; mail and FTP stay direct), forces HTTPS and sets the SSL mode to match
+    the server's certificate. It then shows the two nameservers to set at the registrar.
+  - Per-domain proxy switch, cache purge, records, SSL mode, Always HTTPS and
+    development mode.
+  - While a domain is proxied, the web server takes visitors' real addresses from
+    CF-Connecting-IP. That header is trusted only from Cloudflare's published ranges.
+- New sidebar section **Servers & network**: Servers, Network, Cloudflare.
 - **Server roles:** web, database, storage, mail and DNS, set per server. New accounts
   are only placed on servers with the web role.
 - **One UID per account across the cluster:** the primary hands out account UIDs and
@@ -72,9 +260,22 @@ All notable changes to AKpanel are listed here. Versions follow [Semantic Versio
   owner on every server.
 
 ### Fixed
+- Suspended accounts' websites stayed online. The hourly permission hardening closed the
+  directory that holds the suspension flags, so the web server could not see them. It is
+  readable again, and suspended sites show the hold page (503).
+- Deleting an account left its Linux group behind (the web server user is a member of
+  it), so an account with the same name could not be created again.
+- The Cloudflare page stayed empty after connecting a token unless the domains were
+  already on Cloudflare. A rejected token now says why.
 - The DNS cluster list shipped a made-up example server with a fixed secret, and "sync"
   only marked servers online without copying anything. The example entry is removed on
   upgrade, and sync no longer pretends. Zone replication comes with the server cluster.
+- The dashboard's network meter showed made-up numbers (never above 500 KB/s) instead of
+  real traffic: a 23 MB/s download read as about 300 KB/s. It now measures the change in
+  the interface byte counters between two samples, divided by the real time between them.
+  It sums the server's real network cards and leaves out loopback, Docker, bridges, veth,
+  tunnels and the cluster's WireGuard interface. Servers with several cards also see the
+  rate of each one, and speeds switch to MB/s or GB/s when they are high.
 
 ## [v0.6.0] - 2026-12-01
 
