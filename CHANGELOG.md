@@ -4,6 +4,8 @@ All notable changes to AKpanel are listed here. Versions follow [Semantic Versio
 
 ## [Unreleased]
 
+## [v0.9.0] - 2026-12-28
+
 ### Added
 - **Server checks before the installer changes anything**: RAM, free disk space, ports used
   by other programs (with the program's name) and outgoing port 25, which many providers
