@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -496,6 +497,8 @@ func (s *EmailService) ListAccounts(domain string) []EmailAccount {
 }
 
 // CreateAccount provisions virtual mailbox for Postfix/Dovecot
+var mailboxLocalRe = regexp.MustCompile(`^[a-z0-9_]([a-z0-9._+=-]{0,62}[a-z0-9_+=-])?$`)
+
 func (s *EmailService) CreateAccount(email, password string, quotaMB int) error {
 	s.mu.Lock()
 
@@ -508,6 +511,11 @@ func (s *EmailService) CreateAccount(email, password string, quotaMB int) error 
 
 	username := parts[0]
 	domain := parts[1]
+	// Both become folder names and fields of Postfix and Dovecot tables.
+	if !mailboxLocalRe.MatchString(username) || strings.Contains(username, "..") || !safeConfigHost(domain) {
+		s.mu.Unlock()
+		return fmt.Errorf("%q is not a valid mailbox name: use letters, digits and . _ + -", email)
+	}
 
 	list, err := s.readEmails()
 	if err != nil {

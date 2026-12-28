@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -233,29 +232,12 @@ type CreateUserDirectoriesStep struct{}
 func (s *CreateUserDirectoriesStep) Name() string { return "CreateDirectories" }
 
 func (s *CreateUserDirectoriesStep) Execute(ctx context.Context, plan *UserProvisionPlan) error {
-	dirs := []string{
-		plan.RootPath,
-		filepath.Join(plan.HomeDir, "logs"),
-		filepath.Join(plan.HomeDir, "ssl"),
-		filepath.Join(plan.HomeDir, "backups"),
-		filepath.Join(plan.HomeDir, "tmp"),
-		filepath.Join(plan.HomeDir, "mail"),
-		filepath.Join(plan.HomeDir, "domains"),
+	if err := services.PrepareHomeLayout(plan.Username, plan.RootPath); err != nil {
+		return err
 	}
-	for _, d := range dirs {
-		_ = os.MkdirAll(d, 0755)
+	if _, err := services.PrepareDocroot(plan.RootPath, plan.MainDomain, plan.Username, false); err != nil {
+		return err
 	}
-
-	indexPhp := filepath.Join(plan.RootPath, "index.php")
-	_ = services.WriteWelcomeIndex(indexPhp, plan.MainDomain, plan.Username)
-
-	_ = exec.Command("chown", "-R", fmt.Sprintf("%s:%s", plan.Username, plan.Username), plan.HomeDir).Run()
-	_ = exec.Command("chmod", "711", plan.HomeDir).Run()
-	_ = exec.Command("chmod", "755", plan.RootPath).Run()
-	_ = exec.Command("setfacl", "-m", "u:www-data:--x", plan.HomeDir).Run()
-	_ = exec.Command("setfacl", "-R", "-m", "u:www-data:r-X", plan.RootPath).Run()
-	_ = exec.Command("setfacl", "-d", "-m", "u:www-data:r-X", plan.RootPath).Run()
-	_ = services.ChrootHome(plan.Username)
 
 	progressLog(plan, s.Name(), 25, fmt.Sprintf("Directories created at %s", plan.RootPath))
 	return nil

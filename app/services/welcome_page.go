@@ -5,6 +5,7 @@ import (
 	"html"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // WriteWelcomeIndex writes a premium AKpanel landing page when dest does not exist.
@@ -12,11 +13,19 @@ func WriteWelcomeIndex(dest, domain, username string) error {
 	if dest == "" {
 		return nil
 	}
-	if _, err := os.Stat(dest); err == nil {
+	_ = os.MkdirAll(filepath.Dir(dest), 0755)
+	f, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0644)
+	if os.IsExist(err) {
 		return nil
 	}
-	_ = os.MkdirAll(filepath.Dir(dest), 0755)
-	return os.WriteFile(dest, []byte(WelcomeIndexPHP(domain, username)), 0644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(WelcomeIndexPHP(domain, username)); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // WelcomeIndexPHP is the default site homepage: Tailwind welcome, no PHP/nginx versions.

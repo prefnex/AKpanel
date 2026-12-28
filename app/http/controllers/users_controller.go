@@ -279,7 +279,7 @@ func (c *UsersController) FixPermissions(ctx goravelhttp.Context) goravelhttp.Re
 
 	return ctx.Response().Status(200).Json(goravelhttp.Json{
 		"status":  "success",
-		"message": "Permissions repaired successfully (user:user ownership, 711/755)!",
+		"message": "Permissions repaired: files belong to the account and other accounts cannot open its home.",
 	})
 }
 

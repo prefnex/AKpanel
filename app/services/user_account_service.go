@@ -241,11 +241,7 @@ func (s *UserAccountService) FixPermissions(username string) error {
 	if t, err := LookupTenant(username); err == nil {
 		_ = fixTreeOwnership(homeDir, homeDir, t.UID, t.GID)
 	}
-	_ = os.Chmod(homeDir, 0711)
-	_ = exec.Command("find", "-P", homeDir+"/domains", "-type", "d", "-exec", "chmod", "755", "{}", "+").Run()
-	_ = exec.Command("find", "-P", homeDir+"/domains", "-type", "f", "-exec", "chmod", "644", "{}", "+").Run()
-
-	return nil
+	return SecureHome(username)
 }
 
 // ChangePackage moves an account to another package; its limits follow the new package

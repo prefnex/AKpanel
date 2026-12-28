@@ -3,9 +3,7 @@ package provisioning
 import (
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
 
 	"goravel/app/facades"
 	"goravel/app/models"
@@ -58,18 +56,9 @@ func RepairAccount(ctx context.Context, username string) ([]string, error) {
 
 	// Directory layout without CreateUserDirectoriesStep: that one writes a welcome index.php,
 	// and a repair must never replace a customer's files.
-	for _, d := range []string{"logs", "ssl", "backups", "tmp", "mail", "domains"} {
-		_ = os.MkdirAll(filepath.Join(home, d), 0755)
+	if err := services.PrepareHomeLayout(u.Username, plan.RootPath); err != nil {
+		return log, fmt.Errorf("home layout: %w", err)
 	}
-	if plan.RootPath != "" {
-		_ = os.MkdirAll(plan.RootPath, 0755)
-	}
-	_ = exec.Command("chown", "-R", u.Username+":"+u.Username, home).Run()
-	_ = exec.Command("chmod", "711", home).Run()
-	_ = exec.Command("setfacl", "-m", "u:www-data:--x", home).Run()
-	_ = exec.Command("setfacl", "-R", "-m", "u:www-data:r-X", filepath.Join(home, "domains")).Run()
-	_ = exec.Command("setfacl", "-d", "-R", "-m", "u:www-data:r-X", filepath.Join(home, "domains")).Run()
-	_ = services.ChrootHome(u.Username)
 	logf("Home %s: layout checked, ownership set to %s", home, u.Username)
 
 	if paths.PHPFPMInstalled(version) {

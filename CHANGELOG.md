@@ -4,6 +4,39 @@ All notable changes to AKpanel are listed here. Versions follow [Semantic Versio
 
 ## [Unreleased]
 
+## [v0.9.1] - 2026-12-28
+
+### Security
+Hosting accounts on the same server could reach each other's files, and root. All servers with
+accounts of different people should update; existing sites and homes are fixed when the updated
+panel starts.
+If you edited a site template (*Web Servers → Templates*), reset it or merge the shipped one: an
+edited template keeps its old behaviour, and the panel's log says so.
+
+- **Home directories were open to other accounts.** Anyone with SSH, cron or Node.js could read
+  another account's site files (`wp-config.php`) by path. Homes are now mode 710.
+- **Symlinks to another account's files were served** by nginx and Apache. A link in a site is
+  now followed only when its target has the same owner. Links in a site that were created by
+  root stop working until they belong to the account (*Fix permissions* does it).
+- **`.htaccess` could run PHP as another account**, run scripts as the web server and open
+  `server-status`. It is limited to a list of directives; `Options`, `SetHandler`, `AddHandler`
+  and some rarely used ones are ignored, and `RewriteRule` cannot reach other PHP sockets.
+  Folder listings can no longer be turned on in `.htaccess`.
+- **nginx + Apache mode ignored `.htaccess` for many files**: images, PDF, ZIP, TXT, audio and
+  video were served by nginx even in folders with a password or `Require all denied`. They now
+  go through Apache; only CSS, JavaScript, icons and fonts are still served by nginx.
+- **Apache served the contents of `.git`** (`.git/config` can hold an access token). `.git`, `.svn`,
+  `.hg` and `.user.ini` are now closed to visitors in every mode.
+- **The client portal could take over another account's domain**, change the owner of folders
+  outside the home, and write into the web server configuration.
+- **Root followed symlinks in homes** on password changes, account repair, backups of chosen
+  folders and the Git deploy key page, which exposed or changed system files.
+- Database restores run as the account, not as MariaDB's root. An account without a saved
+  database password needs one first (*Users → reset password*).
+- Mailbox and FTP user names are checked. FTP names always start with the account's name.
+- An account can no longer add a domain above or below another account's domain, a public ending
+  such as `co.uk`, or a public mail provider such as `gmail.com`.
+
 ## [v0.9.0] - 2026-12-28
 
 ### Added

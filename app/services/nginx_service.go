@@ -3,7 +3,6 @@ package services
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -120,18 +119,8 @@ func (n *NginxService) CreateWebsite(cfg WebsiteConfig) error {
 		}
 	}
 	if cfg.SiteType != "proxy" {
-		if err := os.MkdirAll(cfg.RootPath, 0755); err != nil {
-			return fmt.Errorf("failed to create document root: %w", err)
-		}
-		n.createStarterFiles(cfg)
-	}
-	if !cfg.SkipOwnershipFix && cfg.SiteType != "proxy" {
-		if strings.HasPrefix(cfg.RootPath, paths.UserHomes+"/") {
-			if acc := linuxAccountFromPath(cfg.RootPath); acc != "" {
-				_ = exec.Command("chown", "-R", acc+":"+acc, cfg.RootPath).Run()
-			}
-		} else {
-			_ = exec.Command("chown", "-R", "www-data:www-data", filepath.Dir(cfg.RootPath)).Run()
+		if _, err := PrepareDocroot(cfg.RootPath, cfg.Domain, cfg.OwnerUsername, !cfg.SkipOwnershipFix); err != nil {
+			return err
 		}
 	}
 	_, err := GetWebStack().ApplySite(cfg)
@@ -186,16 +175,6 @@ func (n *NginxService) ReloadNginx() error {
 		return reloadUnit("apache2")
 	}
 	return nil
-}
-
-func (n *NginxService) createStarterFiles(cfg WebsiteConfig) {
-	indexPhpPath := filepath.Join(cfg.RootPath, "index.php")
-	indexHtmlPath := filepath.Join(cfg.RootPath, "index.html")
-	if _, err := os.Stat(indexHtmlPath); os.IsNotExist(err) {
-		if _, err := os.Stat(indexPhpPath); os.IsNotExist(err) {
-			_ = WriteWelcomeIndex(indexPhpPath, cfg.Domain, cfg.OwnerUsername)
-		}
-	}
 }
 
 // EnsureDefaultNginxConfig renders the default server and loopback panel listeners.

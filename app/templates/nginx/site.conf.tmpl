@@ -47,6 +47,11 @@ server {
     proxy_read_timeout {{.Timeout}}s;
     proxy_send_timeout {{.Timeout}}s;
     fastcgi_read_timeout {{.Timeout}}s;
+{{- if .AccountHome}}
+
+    # A link in the site only leads to files of the same owner (not to another account's).
+    disable_symlinks if_not_owner from={{.AccountHome}};
+{{- end}}
 
     location ^~ /.well-known/acme-challenge/ {
         root {{.AcmeRoot}};
@@ -88,8 +93,9 @@ server {
 {{- else if eq .Upstream "apache"}}
     root {{.Root}};
 
-    # Static files straight from nginx; everything else (and missing files) to Apache.
-    location ~* \.(jpg|jpeg|gif|png|webp|avif|svg|ico|css|js|mjs|map|woff2?|ttf|otf|eot|mp4|webm|mp3|pdf|zip|txt)$ {
+    # Page assets straight from nginx; everything else (and missing files) to Apache. Images,
+    # documents and archives go to Apache too: .htaccess may deny them or ask for a password.
+    location ~* \.(css|js|mjs|ico|woff2?|ttf|otf|eot)$ {
         expires 30d;
         add_header Cache-Control "public, no-transform";
         access_log off;
@@ -127,6 +133,9 @@ server {
     error_log /var/log/nginx/{{.Domain}}.error.log;
     client_max_body_size {{.MaxBodyMB}}m;
     fastcgi_read_timeout {{.Timeout}}s;
+{{- if .AccountHome}}
+    disable_symlinks if_not_owner from={{.AccountHome}};
+{{- end}}
 
     include {{.NginxCustom}}*;
 {{template "origin" (origin . true)}}
@@ -182,7 +191,7 @@ server {
     }
 {{- end}}
 
-    location ~ /\.(ht|git|env) {
+    location ~ /\.(ht|git|svn|hg|env|user\.ini) {
         deny all;
     }
 {{- end}}

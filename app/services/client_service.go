@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -285,7 +285,6 @@ func (c *ClientService) GetWebsites(username string) ([]ClientWebsite, error) {
 	defer c.mu.RUnlock()
 
 	var mySites []ClientWebsite
-	userHome := fmt.Sprintf("/home/%s", username)
 
 	// 1. Check user main domain from UserAccount
 	user := c.findUser(username)
@@ -306,100 +305,28 @@ func (c *ClientService) GetWebsites(username string) ([]ClientWebsite, error) {
 		})
 	}
 
-	// 2. Scan /home/<username>/domains/
-	domainsDir := filepath.Join(userHome, "domains")
-	if entries, err := os.ReadDir(domainsDir); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() {
-				continue
-			}
-			pubHtml := paths.UserDomainRoot(username, e.Name())
-			if _, err2 := os.Stat(pubHtml); err2 == nil {
-				exists := false
-				for _, s := range mySites {
-					if s.Domain == e.Name() {
-						exists = true
-						break
-					}
-				}
-				if !exists {
-					mySites = append(mySites, ClientWebsite{
-						Domain:       e.Name(),
-						DocumentRoot: pubHtml,
-						PHPVersion:   siteVer,
-						SSLEnabled:   true,
-						ForceHTTPS:   false,
-						CreatedAt:    time.Now().Format("2006-01-02 15:04:05"),
-					})
-				}
-			}
-		}
-	}
-
-	// Legacy: scan subdirectories directly under home
-	if entries, err := os.ReadDir(userHome); err == nil {
-		for _, e := range entries {
-			if e.IsDir() && e.Name() != "public_html" && e.Name() != "logs" && e.Name() != "ssl" && e.Name() != "backups" && e.Name() != "tmp" && e.Name() != "mail" {
-				pubHtml := filepath.Join(userHome, e.Name(), "public_html")
-				if _, err2 := os.Stat(pubHtml); err2 == nil {
-					exists := false
-					for _, s := range mySites {
-						if s.Domain == e.Name() {
-							exists = true
-							break
-						}
-					}
-					if !exists {
-						mySites = append(mySites, ClientWebsite{
-							Domain:       e.Name(),
-							DocumentRoot: pubHtml,
-							PHPVersion:   siteVer,
-							SSLEnabled:   true,
-							ForceHTTPS:   false,
-							CreatedAt:    time.Now().Format("2006-01-02 15:04:05"),
-						})
-					}
-				}
-			}
-		}
-	}
-
-	// 3. Fallback check for /var/www/sites/<username>
-	sitesDir := filepath.Join("/var/www/sites", username)
-	if entries, err := os.ReadDir(sitesDir); err == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				exists := false
-				for _, s := range mySites {
-					if s.Domain == e.Name() {
-						exists = true
-						break
-					}
-				}
-				if !exists {
-					mySites = append(mySites, ClientWebsite{
-						Domain:       e.Name(),
-						DocumentRoot: filepath.Join(sitesDir, e.Name(), "public_html"),
-						PHPVersion:   siteVer,
-						SSLEnabled:   true,
-						ForceHTTPS:   false,
-						CreatedAt:    time.Now().Format("2006-01-02 15:04:05"),
-					})
-				}
-			}
-		}
-	}
-
-	// Per-site PHP: a site may run on its own version instead of the account's.
+	// 2. The account's site rows. Folder names in the home are never a source: anyone can
+	// create a folder called like somebody else's domain.
 	accountVer := ""
 	if user != nil {
 		accountVer = user.PHPVersion
 	}
-	for i := range mySites {
-		if row := lookupWebsiteRow(mySites[i].Domain); row != nil {
-			mySites[i].PHPVersion = effectiveSitePHP(row, accountVer)
-			mySites[i].PHPOverride = strings.TrimSpace(row.PHPOverride)
+	for _, r := range accountSiteRows(username) {
+		site := ClientWebsite{
+			Domain: r.Domain, DocumentRoot: r.RootPath, SSLEnabled: true,
+			PHPVersion: effectiveSitePHP(&r, accountVer), PHPOverride: strings.TrimSpace(r.PHPOverride),
 		}
+		if r.CreatedAt != nil {
+			site.CreatedAt = r.CreatedAt.ToDateTimeString()
+		}
+		if len(mySites) > 0 && strings.EqualFold(r.Domain, mySites[0].Domain) {
+			if site.DocumentRoot == "" {
+				site.DocumentRoot = mySites[0].DocumentRoot
+			}
+			mySites[0] = site
+			continue
+		}
+		mySites = append(mySites, site)
 	}
 	return mySites, nil
 }
@@ -415,81 +342,11 @@ func (c *ClientService) SetWebsitePHPVersion(username, domainName, version strin
 	return SetSitePHPVersion(domainName, version)
 }
 
-// CreateWebsite provisions a website under /home/<username>/public_html or domain dir
-func (c *ClientService) CreateWebsite(username, domain, phpVersion string) error {
-	domain = strings.TrimSpace(strings.ToLower(domain))
-	if domain == "" {
-		return fmt.Errorf("domain name cannot be empty")
-	}
-	if sites, _ := c.GetWebsites(username); true {
-		if err := CheckCountLimit(username, "domains", len(sites)); err != nil {
-			return err
-		}
-	}
-
-	baseHome := fmt.Sprintf("/home/%s", username)
-	if _, err := os.Stat(baseHome); os.IsNotExist(err) {
-		baseHome = fmt.Sprintf("/var/www/sites/%s", username)
-	}
-
-	siteRoot := filepath.Join(baseHome, domain, "public_html")
-	if domain == username+".local" || domain == "default.local" {
-		siteRoot = filepath.Join(baseHome, "public_html")
-	}
-
-	_ = os.MkdirAll(siteRoot, 0755)
-	indexFile := filepath.Join(siteRoot, "index.php")
-	_ = WriteWelcomeIndex(indexFile, domain, username)
-
-	_ = exec.Command("chown", "-R", fmt.Sprintf("%s:%s", username, username), filepath.Dir(siteRoot)).Run()
-	_ = exec.Command("chmod", "-R", "755", siteRoot).Run()
-
-	// A client site runs on the account's own pool and PHP version (the phpVersion argument
-	// is ignored: one version per account, changed through ApplyAccountPHPVersion).
-	_ = phpVersion
-	user := c.findUser(username)
-	accountVer := paths.DefaultPHPVersion()
-	packageID := "default"
-	if user != nil {
-		accountVer = paths.DetectInstalledPHPVersion(user.PHPVersion)
-		if user.PackageID != "" {
-			packageID = user.PackageID
-		}
-	}
-
-	engineStr := "nginx" // safe default
-	if pkg, err := NewPackagesService().GetPackage(packageID); err == nil {
-		engineStr = pkg.DefaultWebEngine
-	}
-
-	err := c.nginxService.CreateWebsite(WebsiteConfig{
-		Domain:           domain,
-		RootPath:         siteRoot,
-		ServerEngine:     engineStr,
-		PHPVersion:       accountVer,
-		OwnerUsername:    username,
-		PHPSocket:        "unix:" + paths.PHPSocketForUser(accountVer, username),
-		SiteType:         "php",
-		SkipOwnershipFix: true,
-	})
-	if err != nil {
-		return err
-	}
-	UpsertWebsiteRecord(WebsiteConfig{
-		Domain: domain, RootPath: siteRoot, OwnerUsername: username, ServerEngine: engineStr,
-		PHPVersion: accountVer, SiteType: "php", TemplateID: "custom",
-	})
-
-	// Auto create DNS zone for domain if not exists
-	serverIP := "127.0.0.1"
-	if ipOut, err := exec.Command("bash", "-c", "hostname -I 2>/dev/null | awk '{print $1}'").Output(); err == nil {
-		if t := strings.TrimSpace(string(ipOut)); t != "" {
-			serverIP = t
-		}
-	}
-	_, _ = c.dnsService.CreateZone(domain, serverIP, username, "default")
-
-	return nil
+// CreateWebsite adds a domain to the account in its default folder. phpVersion is ignored:
+// a new site follows the account's version.
+func (c *ClientService) CreateWebsite(username, domain, _ string) error {
+	_, err := c.AddAddonDomain(username, domain, "")
+	return err
 }
 
 // DeleteWebsite removes a client website
@@ -512,15 +369,17 @@ func (c *ClientService) SetWebsiteDocroot(username, domain, docroot string) erro
 		return err
 	}
 
-	home := paths.UserHome(username)
-	if !strings.HasPrefix(docroot, home+"/") {
-		return fmt.Errorf("document root must be under %s", home)
-	}
-
-	if err := os.MkdirAll(docroot, 0755); err != nil {
+	docroot, err := clientDocroot(username, domain, docroot)
+	if err != nil {
 		return err
 	}
-	_ = exec.Command("chown", "-R", fmt.Sprintf("%s:%s", username, username), docroot).Run()
+	tenant, err := LookupTenant(username)
+	if err != nil {
+		return err
+	}
+	if err := tenant.Do(func() error { return os.MkdirAll(docroot, 0755) }); err != nil {
+		return fmt.Errorf("cannot create %s: %w", docroot, err)
+	}
 
 	return c.nginxService.UpdateWebsiteRoot(domain, docroot)
 }
@@ -714,6 +573,21 @@ func (c *ClientService) ListFTPUsers(username string) (*ClientFTPListResult, err
 	}, nil
 }
 
+var ftpSuffixRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$`)
+
+// ftpAccountName builds <account>_<name>; name may already carry the prefix.
+func ftpAccountName(username, name string) (string, error) {
+	suffix := strings.TrimPrefix(name, username+"_")
+	if !ftpSuffixRe.MatchString(suffix) {
+		return "", fmt.Errorf("FTP user names may use letters, digits, dot, dash and _ only")
+	}
+	return username + "_" + suffix, nil
+}
+
+func safeFTPHome(p string) bool {
+	return !strings.ContainsFunc(p, func(r rune) bool { return r == ':' || r < ' ' || r == 0x7f })
+}
+
 func (c *ClientService) CreateFTPUser(username, ftpUser, ftpPass, subDir string, quotaMB int) error {
 	ftpUser = strings.TrimSpace(ftpUser)
 	if ftpUser == "" || ftpPass == "" {
@@ -725,14 +599,18 @@ func (c *ClientService) CreateFTPUser(username, ftpUser, ftpPass, subDir string,
 		}
 	}
 
-	fullFTPUser := fmt.Sprintf("%s_%s", username, ftpUser)
-	if strings.Contains(ftpUser, username+"_") {
-		fullFTPUser = ftpUser
+	fullFTPUser, err := ftpAccountName(username, ftpUser)
+	if err != nil {
+		return err
 	}
 
 	homeDir, err := c.resolveJailPath(username, subDir)
 	if err != nil {
 		return err
+	}
+	// The folder becomes a field of pure-ftpd's colon-separated password file.
+	if !safeFTPHome(homeDir) {
+		return fmt.Errorf("the FTP folder name has characters that are not allowed")
 	}
 	// Created as the tenant: a root-owned folder would leave the sub-account unable to
 	// upload (553), and root must not follow tenant-controlled symlinks here.
@@ -965,8 +843,10 @@ func (c *ClientService) GetPHPConfig(username string) (map[string]any, error) {
 	maxExec := 300
 	sites, _ := c.GetWebsites(username)
 	for _, site := range sites {
-		iniPath := filepath.Join(site.DocumentRoot, ".user.ini")
-		if b, err := os.ReadFile(iniPath); err == nil {
+		if site.DocumentRoot == "" {
+			continue
+		}
+		if b, err := readAccountFile(filepath.Join(site.DocumentRoot, ".user.ini"), 1<<20); err == nil {
 			content := string(b)
 			if v := extractIniValue(content, "memory_limit"); v != "" {
 				memoryLimit = v

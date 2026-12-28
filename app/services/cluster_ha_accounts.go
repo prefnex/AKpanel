@@ -42,14 +42,14 @@ func mountHAHome(st HAStep) (string, error) {
 		return "", fmt.Errorf("the group's shared files are not mounted here")
 	}
 	src := haHomePath(st.Group, user)
-	if err := os.MkdirAll(src, 0711); err != nil {
+	if err := os.MkdirAll(src, 0710); err != nil {
 		return "", err
 	}
 	if uid != "" {
 		_ = exec.Command("chown", uid+":"+uid, src).Run()
 	}
 	dst := "/home/" + user
-	_ = os.MkdirAll(dst, 0711)
+	_ = os.MkdirAll(dst, 0710)
 	unit := "home-" + user + ".mount"
 	body := fmt.Sprintf(`# Managed by AKpanel: home of %s on the shared files of HA group %s.
 [Unit]
@@ -75,9 +75,9 @@ WantedBy=multi-user.target
 	}
 	// Shared sessions: phpredis for every installed PHP, else files in the shared home.
 	sessDir := filepath.Join(src, "tmp", "sessions")
-	_ = os.MkdirAll(sessDir, 0700)
-	if uid != "" {
-		_ = exec.Command("chown", "-R", uid+":"+uid, filepath.Join(src, "tmp")).Run()
+	if t, err := LookupTenant(user); err == nil {
+		_ = chownTree(src, "tmp", t.UID, t.GID)
+		_ = t.Do(func() error { return os.MkdirAll(sessDir, 0700) })
 	}
 	ensurePHPRedis()
 	sess := st.Params["sess"]

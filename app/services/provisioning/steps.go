@@ -3,9 +3,7 @@ package provisioning
 import (
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 
 	"goravel/app/domain"
@@ -99,34 +97,14 @@ type CreateDirectoriesStep struct {
 func (s *CreateDirectoriesStep) Name() string { return "CreateDirectories" }
 
 func (s *CreateDirectoriesStep) Execute(ctx context.Context, plan *ProvisionPlan) error {
-	if _, err := os.Stat(plan.RootPath); os.IsNotExist(err) {
-		if err := os.MkdirAll(plan.RootPath, 0755); err != nil {
-			return fmt.Errorf("failed to create document root %s: %w", plan.RootPath, err)
-		}
-		s.createdDir = true
-	}
-
-	// Create starter index file if empty
-	indexPhp := filepath.Join(plan.RootPath, "index.php")
-	indexHtml := filepath.Join(plan.RootPath, "index.html")
-	if _, errHtml := os.Stat(indexHtml); os.IsNotExist(errHtml) {
-		_ = services.WriteWelcomeIndex(indexPhp, plan.Domain, plan.OwnerUsername)
-	}
-
-	// Set ownership
-	if plan.OwnerUsername == "root" || plan.OwnerUsername == "admin" || plan.OwnerUsername == "" {
-		_ = exec.Command("chown", "-R", "www-data:www-data", filepath.Dir(plan.RootPath)).Run()
-	} else {
-		_ = exec.Command("chown", "-R", fmt.Sprintf("%s:%s", plan.OwnerUsername, plan.OwnerUsername), plan.RootPath).Run()
-		_ = exec.Command("chmod", "-R", "755", plan.RootPath).Run()
-	}
-
-	return nil
+	created, err := services.PrepareDocroot(plan.RootPath, plan.Domain, plan.OwnerUsername, true)
+	s.createdDir = created
+	return err
 }
 
 func (s *CreateDirectoriesStep) Rollback(ctx context.Context, plan *ProvisionPlan) error {
 	if s.createdDir && plan.RootPath != "" && plan.RootPath != "/" {
-		_ = os.RemoveAll(plan.RootPath)
+		_ = services.RemoveDocroot(plan.RootPath)
 	}
 	return nil
 }

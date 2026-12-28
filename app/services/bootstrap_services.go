@@ -6,9 +6,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"goravel/app/paths"
+	"goravel/app/templates"
 )
 
 // BootstrapPanelServices provisions everything the panel normally repairs lazily in
@@ -157,11 +159,27 @@ func RepairOnBoot() {
 				NewDatabaseService().EnsurePhpMyAdminSetup()
 			}
 		}},
-		// Re-renders cpanel./webmail./… vhosts so template fixes (upload size, streaming)
-		// reach servers installed by an older release. nginx -t gates it; failures roll back.
-		{"panel service vhosts", func() {
-			if _, err := GetWebStack().RebuildServices(); err != nil {
-				log.Printf("⚠️ [AKpanel] boot repair: service vhosts: %v", err)
+		// Homes of older releases were open to every account on the server.
+		{"private homes", func() {
+			if n := SecureAllHomes(); n > 0 {
+				log.Printf("[AKpanel] boot repair: %d home directories closed to other accounts", n)
+			}
+		}},
+		// Re-renders every vhost so template fixes (isolation, upload size, streaming) reach
+		// servers installed by an older release. nginx -t / configtest gate it; failures roll
+		// back, and the panel's own vhosts are then tried alone.
+		{"vhosts", func() {
+			// A template edited before this protection existed renders sites without it.
+			for _, e := range []string{"nginx", "apache"} {
+				if src, edited, err := templates.Source(e, "site.conf.tmpl"); err == nil && edited && !strings.Contains(src, ".AccountHome") {
+					log.Printf("⚠️ [AKpanel] your edited %s/site.conf.tmpl does not keep accounts apart (symlinks, .htaccess): reset it or merge the shipped version (Web Servers → Templates)", e)
+				}
+			}
+			if _, err := GetWebStack().RebuildAll(); err != nil {
+				log.Printf("⚠️ [AKpanel] boot repair: site vhosts kept as they were: %v", err)
+				if _, err := GetWebStack().RebuildServices(); err != nil {
+					log.Printf("⚠️ [AKpanel] boot repair: service vhosts: %v", err)
+				}
 			}
 		}},
 		{"postfix identity", func() { GetMailAuthService().EnsureMailIdentity() }},

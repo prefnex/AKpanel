@@ -2,6 +2,7 @@ package services
 
 import (
 	"archive/tar"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +19,8 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+
+	"golang.org/x/sys/unix"
 
 	"goravel/app/models"
 	"goravel/app/paths"
@@ -131,8 +134,12 @@ func (w *archiveWriter) addPath(name, full string, info fs.FileInfo) error {
 	if !mode.IsRegular() {
 		return w.tw.WriteHeader(hdr)
 	}
-	// O_NOFOLLOW: a file swapped for a symlink after the walk is skipped, not followed.
-	f, err := os.OpenFile(full, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	// A file, or a folder on the way to it, swapped for a link after the walk is skipped.
+	f, opened, err := openRegularNoLinks(full)
+	if err == nil && !os.SameFile(info, opened) {
+		f.Close()
+		err = fmt.Errorf("replaced while being backed up")
+	}
 	if err != nil {
 		w.warn("skipped %s: %v", name, err)
 		return nil
@@ -395,6 +402,14 @@ func buildAccountArchive(account string, job BackupJob, dst string, logf func(st
 			src := filepath.Join(home, filepath.FromSlash(r))
 			prefix := strings.TrimSuffix("files/"+r, "/")
 			if r != "" {
+				// The archive is the account's to download: a link in the path would put
+				// files root can read into it.
+				if d, err := openBeneath(home, r, unix.O_PATH, 0); err != nil {
+					w.warn("skipped %s: %v", r, err)
+					continue
+				} else {
+					d.Close()
+				}
 				// Parent folders first so a restore recreates them with the right modes.
 				if err := w.addTree(prefix, src, func(rel string, d fs.DirEntry) bool { return skip(r+"/"+rel, d) }); err != nil {
 					return fail(err)
@@ -629,6 +644,9 @@ func restoreArchive(src io.Reader, account string, req BackupRestoreRequest, log
 			if len(parts) < 2 || !domains[parts[0]] || strings.Contains(rest, "..") {
 				continue
 			}
+			if hdr.Typeflag == tar.TypeSymlink {
+				continue // all mailboxes share one Linux user: a link could reach another account's mail
+			}
 			if wrote, err := restoreEntry(vmail, filepath.Join("/var/vmail", parts[0]), parts[1], hdr, tr, req.Overwrite); err == nil && wrote {
 				st.mails++
 			}
@@ -712,21 +730,10 @@ func restoreDatabase(account, db string, sql io.Reader) error {
 			_ = ExecMySQL(fmt.Sprintf("GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%s';", db, MySQLEscape(account), host))
 		}
 	}
-	rootPass := ""
-	if b, err := os.ReadFile(filepath.Join(paths.EtcAKpanelSecrets, "mysql_root")); err == nil {
-		rootPass = strings.TrimSpace(string(b))
-	}
-	var cmd *exec.Cmd
-	if rootPass != "" {
-		cmd = WithMySQLPassword(exec.Command("mysql", "-u", "root", "-h", "127.0.0.1", "--default-character-set=utf8mb4", db), rootPass)
-	} else {
-		cmd = exec.Command("mysql", "--protocol=socket", "-u", "root", "--default-character-set=utf8mb4", db)
-	}
-	cmd.Stdin = sql
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("loading %s failed: %v %s", db, err, lastLines(stderr.String(), 3))
+	// Loaded as the account, not as root: table and column names in a dump are the account's
+	// own text, and a crafted one can carry SQL or client commands.
+	if err := ImportDatabase(context.Background(), account, db, "", "", sql); err != nil {
+		return fmt.Errorf("loading %s failed: %w", db, err)
 	}
 	return nil
 }

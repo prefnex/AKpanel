@@ -885,11 +885,18 @@ func (f *FileManagerService) FixPermissions(targetPath string) error {
 		// sure no symlink swapped in by the tenant can redirect the chown outside the jail.
 		return fixTreeOwnership(f.jailRoot, cleanPath, f.tenant.UID, f.tenant.GID)
 	}
-	owner := "www-data:www-data"
 	if acc := linuxAccountFromPath(cleanPath); acc != "" {
-		owner = acc + ":" + acc
+		t, err := LookupTenant(acc)
+		if err != nil {
+			return err
+		}
+		home := paths.UserHome(acc)
+		if err := fixTreeOwnership(home, cleanPath, t.UID, t.GID); err != nil {
+			return err
+		}
+		return SecureHome(acc)
 	}
-	_ = exec.Command("chown", "-R", "-h", "-P", "--", owner, cleanPath).Run()
+	_ = exec.Command("chown", "-R", "-h", "-P", "--", "www-data:www-data", cleanPath).Run()
 	_ = exec.Command("find", "-P", cleanPath, "-type", "d", "-exec", "chmod", "755", "{}", "+").Run()
 	_ = exec.Command("find", "-P", cleanPath, "-type", "f", "-exec", "chmod", "644", "{}", "+").Run()
 	return nil

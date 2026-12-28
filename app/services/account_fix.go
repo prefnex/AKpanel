@@ -63,7 +63,7 @@ func (c *ClientService) StartAccountFix(username string, opt AccountFixOptions) 
 				_ = reg.Fail(task.ID, err.Error(), "")
 				return
 			}
-			_ = os.Chmod(home, 0711)
+			_ = SecureHome(username)
 		}
 		var dirs, files, php, htaccess, symlinks, handlers int
 		_ = reg.UpdateProgress(task.ID, "Scan", 40, "Checking files")

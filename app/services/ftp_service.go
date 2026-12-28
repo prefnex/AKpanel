@@ -417,16 +417,19 @@ bantime = 3600
 	}
 }
 
+// ChrootHome gives the whole home to its account and closes it to the others. It never
+// follows a link in the home: the account may have pointed one at a system folder.
 func ChrootHome(username string) error {
-	home := paths.UserHome(username)
-	_ = exec.Command("chown", "-R", fmt.Sprintf("%s:%s", username, username), home).Run()
-	_ = exec.Command("chmod", "711", paths.UserHomes).Run()
-	_ = exec.Command("chmod", "711", home).Run()
-	domainsDir := fmt.Sprintf("%s/domains", home)
-	if _, err := os.Stat(domainsDir); err == nil {
-		_ = exec.Command("chmod", "-R", "755", domainsDir).Run()
+	t, err := LookupTenant(username)
+	if err != nil {
+		return err
 	}
-	return nil
+	home := paths.UserHome(username)
+	if err := chownTree(home, "", t.UID, t.GID); err != nil {
+		return err
+	}
+	_ = os.Chmod(paths.UserHomes, 0711)
+	return SecureHome(username)
 }
 
 type FTPServerInfo struct {

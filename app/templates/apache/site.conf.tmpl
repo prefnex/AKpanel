@@ -72,11 +72,31 @@
     RequestHeader set X-Forwarded-Proto expr=%{REQUEST_SCHEME}
 {{- else}}
 
+{{- if .AccountHome}}
+
+    # Links lead only to files of the same owner, and .htaccess cannot change that. The
+    # directives listed are the ones .htaccess may use; others are ignored.
+    <Directory {{.AccountHome}}/>
+        Options SymLinksIfOwnerMatch
+        AllowOverride None
+    </Directory>
+    <Directory {{.Root}}>
+        Options SymLinksIfOwnerMatch
+        AllowOverride None Nonfatal=Override
+        AllowOverrideList {{.Overrides}}
+        Require all granted
+    </Directory>
+    <IfModule mod_lua.c>
+        LuaHookFixups {{.ApacheGuard}} guard
+    </IfModule>
+{{- else}}
+
     <Directory {{.Root}}>
         Options -Indexes +FollowSymLinks
         AllowOverride All
         Require all granted
     </Directory>
+{{- end}}
 {{- if eq .SiteType "php"}}
     DirectoryIndex index.php index.html index.htm
 {{- if eq .Handler "cgi"}}
@@ -108,9 +128,13 @@
     DirectoryIndex index.html index.htm
 {{- end}}
 
-    <FilesMatch "^\.(ht|git|env)">
+    <FilesMatch "^\.(ht|git|svn|hg|env|user\.ini)">
         Require all denied
     </FilesMatch>
+    # Also what is inside such a folder (.git/config can hold an access token).
+    <LocationMatch "/\.(ht|git|svn|hg|env|user\.ini)">
+        Require all denied
+    </LocationMatch>
 {{- end}}
 {{- if .ApacheSnippets}}
 

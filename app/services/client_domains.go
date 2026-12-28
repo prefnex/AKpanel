@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/net/publicsuffix"
+
 	"goravel/app/models"
 	"goravel/app/paths"
 )
@@ -246,6 +248,10 @@ func clientDocroot(username, d, requested string) (string, error) {
 			return "", fmt.Errorf("%s cannot be a document root", clean)
 		}
 	}
+	// The path is written into the web server configuration.
+	if !safeConfigPath(clean) {
+		return "", fmt.Errorf("the document root may not contain spaces or any of ; { } \" ' $ # %% < > * ? [ ] |")
+	}
 	return clean, nil
 }
 
@@ -312,12 +318,65 @@ func (c *ClientService) accountDomainCount(username string) int {
 	return n
 }
 
+// siteOwners maps every hosted domain to its account.
+func siteOwners() map[string]string {
+	m := map[string]string{}
+	for _, r := range allSiteRows() {
+		m[strings.ToLower(r.Domain)] = r.OwnerUsername
+	}
+	return m
+}
+
+// publicMailDomains are never hosted for an account: mail from every other account to them
+// would be delivered here, to that account, instead of to the real provider.
+var publicMailDomains = map[string]bool{
+	"gmail.com": true, "googlemail.com": true, "google.com": true, "outlook.com": true, "hotmail.com": true,
+	"live.com": true, "msn.com": true, "microsoft.com": true, "yahoo.com": true, "ymail.com": true,
+	"icloud.com": true, "me.com": true, "mac.com": true, "apple.com": true, "aol.com": true, "proton.me": true,
+	"protonmail.com": true, "gmx.com": true, "gmx.net": true, "gmx.de": true, "web.de": true, "mail.com": true,
+	"mail.ru": true, "yandex.ru": true, "yandex.com": true, "zoho.com": true, "qq.com": true, "163.com": true,
+}
+
+// domainConflict refuses names that would take over another account's domain (a name above
+// or below it), a public suffix such as com.eg, or a public mail provider.
+func domainConflict(username, d string, owners map[string]string) error {
+	labels := strings.Split(d, ".")
+	for i := range labels {
+		if publicMailDomains[strings.Join(labels[i:], ".")] {
+			return fmt.Errorf("%s belongs to a public provider and cannot be hosted here", d)
+		}
+	}
+	if suffix, icann := publicsuffix.PublicSuffix(d); icann && suffix == d {
+		return fmt.Errorf("%s is a public domain ending, not a domain name", d)
+	}
+	for other, owner := range owners {
+		if owner == username || other == "" {
+			continue
+		}
+		if strings.HasSuffix(d, "."+other) || strings.HasSuffix(other, "."+d) {
+			return fmt.Errorf("%s conflicts with a domain of another account on this server", d)
+		}
+	}
+	return nil
+}
+
 func (c *ClientService) checkNewDomain(username, d string, counted bool) error {
 	if err := ValidateDomainName(d); err != nil {
 		return err
 	}
 	if lookupWebsiteRow(d) != nil {
 		return fmt.Errorf("%s is already hosted on this server", d)
+	}
+	if err := domainConflict(username, d, siteOwners()); err != nil {
+		return err
+	}
+	if h := strings.ToLower(panelHostname()); d == h || GetWebStack().isRegisteredService(d) {
+		return fmt.Errorf("%s is used by the server itself", d)
+	}
+	for _, z := range c.dnsService.ListZones() {
+		if strings.EqualFold(z.Domain, d) && isAccountOwner(z.OwnerUser) && z.OwnerUser != username {
+			return fmt.Errorf("%s is already hosted on this server", d)
+		}
 	}
 	if counted {
 		if err := CheckCountLimit(username, "domains", c.accountDomainCount(username)); err != nil {

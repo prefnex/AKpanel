@@ -1,0 +1,39 @@
+-- Managed by AKpanel (template apache/site-guard.lua.tmpl) — changes here are overwritten.
+--
+-- RewriteRule in a .htaccess can hand a request to any handler ([H=...]) or proxy it to any
+-- socket ([P]). Every account's PHP socket is open to Apache, so without this check a site
+-- could run PHP as another account, or open server-status. Runs after mod_rewrite, for
+-- sites inside a home directory.
+local allowed = { ["none"] = true, ["default-handler"] = true, ["text/html"] = true, ["text/plain"] = true }
+
+local function own_socket(handler, user, shared)
+  local name = handler:match("^proxy:unix:/run/php/(php[%d.]+%-fpm[%w_-]*)%.sock|fcgi://localhost/?$")
+  if not name then return false end
+  local account = name:match("^php[%d.]+%-fpm%-(.+)$")
+  if not account then return shared end
+  return account == user
+end
+
+function guard(r)
+  local user = (r.document_root or ""):match("^{{.UserHomes}}/([^/]+)")
+  if not user then return apache2.DECLINED end
+
+  local file = (r.filename or ""):lower()
+  if file:sub(1, 6) == "proxy:" and file:find("unix:", 1, true) then return 403 end
+
+  local forced = r.notes["rewrite-forced-handler"]
+  if forced then
+    local name = forced:lower()
+    if not allowed[name] and not name:find("^application/x%-httpd%-") and not own_socket(forced, user, false) then
+      return 403
+    end
+  end
+
+  local handler = r.handler or ""
+  local name = handler:lower()
+  if name:find("^server%-") or name:find("^balancer") or name == "lua-script" or name == "ldap-status" then
+    return 403
+  end
+  if name:sub(1, 6) == "proxy:" and not own_socket(handler, user, true) then return 403 end
+  return apache2.DECLINED
+end

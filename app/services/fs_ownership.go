@@ -56,7 +56,15 @@ func fixEntry(parentfd int, name string, uid, gid, depth int) error {
 	_ = unix.Fchownat(parentfd, name, uid, gid, unix.AT_SYMLINK_NOFOLLOW)
 	switch st.Mode & unix.S_IFMT {
 	case unix.S_IFREG:
-		_ = unix.Fchmodat(parentfd, name, 0644, 0)
+		// Through a descriptor: fchmodat follows a link swapped in after the stat.
+		fd, err := unix.Openat(parentfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return nil
+		}
+		defer unix.Close(fd)
+		if unix.Fstat(fd, &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFREG {
+			_ = unix.Fchmod(fd, 0644)
+		}
 	case unix.S_IFDIR:
 		if depth >= maxFixDepth {
 			return nil
@@ -73,7 +81,12 @@ func fixEntry(parentfd int, name string, uid, gid, depth int) error {
 }
 
 func fixDirContents(dirfd, uid, gid, depth int) error {
-	// Dup so ReadDirent's offset does not interfere with the caller's descriptor.
+	return eachDirEntry(dirfd, func(fd int, name string) { _ = fixEntry(fd, name, uid, gid, depth) })
+}
+
+// eachDirEntry calls fn with a descriptor of the directory and each name in it.
+func eachDirEntry(dirfd int, fn func(fd int, name string)) error {
+	// Reopened so ReadDirent's offset does not interfere with the caller's descriptor.
 	fd, err := unix.Openat(dirfd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
@@ -91,9 +104,7 @@ func fixDirContents(dirfd, uid, gid, depth int) error {
 		}
 		_, _, names := unix.ParseDirent(buf[:n], -1, nil)
 		for _, name := range names {
-			if err := fixEntry(fd, name, uid, gid, depth); err != nil {
-				return err
-			}
+			fn(fd, name)
 		}
 	}
 }

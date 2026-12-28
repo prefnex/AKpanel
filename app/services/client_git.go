@@ -172,8 +172,17 @@ func (c *ClientService) EnsureDeployKey(username string) (string, error) {
 			return "", fmt.Errorf("ssh-keygen: %s", strings.TrimSpace(string(out)))
 		}
 	}
-	b, err := os.ReadFile(key + ".pub")
-	return strings.TrimSpace(string(b)), err
+	// As the account: root would follow a link to any file and show it to the client.
+	var b []byte
+	err = t.Do(func() (err error) { b, err = os.ReadFile(key + ".pub"); return err })
+	if err != nil {
+		return "", err
+	}
+	pub := strings.TrimSpace(string(b))
+	if !strings.HasPrefix(pub, "ssh-") || strings.Contains(pub, "\n") {
+		return "", fmt.Errorf("%s.pub is not a public key: delete it and try again", key)
+	}
+	return pub, nil
 }
 
 // ListGitRepos returns the account's repositories.

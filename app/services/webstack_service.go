@@ -2,9 +2,11 @@ package services
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	contractsorm "github.com/goravel/framework/contracts/database/orm"
 	"github.com/goravel/framework/facades"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -75,11 +77,15 @@ const (
 // ── Site rendering ────────────────────────────────────────────────────────────
 
 type siteView struct {
-	Mode            domain.Mode
-	Domain          string
-	ServerNames     string
-	ServerAliases   string
-	Root            string
+	Mode          domain.Mode
+	Domain        string
+	ServerNames   string
+	ServerAliases string
+	Root          string
+	// Set when the root is in a home: links there are only followed to files of the same owner.
+	AccountHome     string
+	Overrides       string // .htaccess directives allowed there
+	ApacheGuard     string
 	Owner           string
 	SiteType        string
 	Backend         domain.Backend
@@ -304,6 +310,11 @@ func (w *WebStackService) buildSiteViewWith(mode domain.Mode, cfg WebsiteConfig,
 		names, _ = siteVhostTemplateNames(row, owner)
 	}
 	eff.Notes = append(eff.Notes, applyVhostLibrary(&v, names)...)
+	if acc := linuxAccountFromPath(v.Root); acc != "" {
+		v.AccountHome = paths.UserHome(acc)
+		v.Overrides = htaccessDirectives()
+		v.ApacheGuard = apacheGuardPath
+	}
 
 	return v, SiteResult{Domain: cfg.Domain, Requested: req, Effective: eff}
 }
@@ -324,7 +335,13 @@ func ensureCustomIncludes(domainName string) {
 // renderSite writes (into t) every file the site needs in this mode and removes the ones
 // it does not need any more.
 func (w *WebStackService) renderSite(t *fsTxn, mode domain.Mode, cfg WebsiteConfig) (SiteResult, error) {
+	if !safeConfigHost(cfg.Domain) { // before it becomes a file name
+		return SiteResult{}, fmt.Errorf("%w: domain %q", errUnsafeSite, cfg.Domain)
+	}
 	v, res := w.buildSiteView(mode, cfg)
+	if err := checkSiteConfigValues(cfg.Domain, v.Root, v.SiteType); err != nil {
+		return res, err
+	}
 	ensureCustomIncludes(cfg.Domain)
 
 	nginxAvail, nginxEnabled := paths.NginxAvailable(cfg.Domain), paths.NginxEnabled(cfg.Domain)
@@ -348,6 +365,9 @@ func (w *WebStackService) renderSite(t *fsTxn, mode domain.Mode, cfg WebsiteConf
 
 	needApache := mode.HasApache() && (mode == domain.ModeApache || res.Effective.Backend == domain.BackendApache)
 	if needApache {
+		if err := writeApacheGuard(t); err != nil {
+			return res, err
+		}
 		conf, err := templates.Render("apache", "site.conf.tmpl", v)
 		if err != nil {
 			return res, err
@@ -788,6 +808,11 @@ func (w *WebStackService) renderEverything(t *fsTxn, mode domain.Mode, logf func
 	count := 0
 	for _, cfg := range w.allSites() {
 		res, err := w.renderSite(t, mode, cfg)
+		if errors.Is(err, errUnsafeSite) {
+			// One bad record must not keep every other site on its old configuration.
+			log.Printf("⚠️ [AKpanel] site skipped: %v", err)
+			continue
+		}
 		if err != nil {
 			return count, fmt.Errorf("%s: %w", cfg.Domain, err)
 		}
@@ -933,7 +958,7 @@ ExecStart=/usr/sbin/varnishd -j unix,user=vcache -F -a %s -T localhost:6082 -f %
 
 // apacheModules returns the modules the mode needs.
 func apacheModules(mode domain.Mode) (enable, disable []string) {
-	enable = []string{"proxy", "proxy_fcgi", "proxy_http", "proxy_wstunnel", "rewrite", "headers", "setenvif", "alias", "mpm_event"}
+	enable = []string{"proxy", "proxy_fcgi", "proxy_http", "proxy_wstunnel", "rewrite", "headers", "setenvif", "alias", "lua", "mpm_event"}
 	if mode == domain.ModeApache {
 		enable = append(enable, "ssl")
 		disable = append(disable, "remoteip")
