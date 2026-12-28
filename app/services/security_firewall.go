@@ -1,7 +1,9 @@
 package services
 
 import (
+	_ "embed"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -227,7 +229,41 @@ func essentialPorts() []string {
 	return []string{strconv.Itoa(CurrentSSHPort()) + "/tcp", "80/tcp", "443/tcp", "2083/tcp", "2087/tcp"}
 }
 
-// EnableFirewall opens SSH, web and panel ports, then turns ufw on with deny-incoming.
+// firewallGuard finds other firewalls (iptables, nftables, firewalld) whose general
+// DROP/REJECT is evaluated before ufw, and removes only those rules. install.sh carries the
+// same block; TestFirewallGuardMatchesInstaller keeps the two equal.
+//
+//go:embed firewall_guard.sh
+var firewallGuard string
+
+// runFirewallGuard loads the guard in bash and calls one of its functions.
+func runFirewallGuard(call string, args ...string) (string, error) {
+	cmd := exec.Command("bash", append([]string{"-s", "--"}, args...)...)
+	cmd.Stdin = strings.NewReader(firewallGuard + "\n" + call + " \"$@\"\n")
+	out, err := cmd.Output()
+	return strings.TrimSpace(string(out)), err
+}
+
+// firewallProblems turns fw_verify's "PORT|REASON|FIX" lines into one message.
+func firewallProblems(out string) string {
+	var msgs []string
+	for _, line := range strings.Split(out, "\n") {
+		if p := strings.SplitN(line, "|", 3); len(p) == 3 {
+			msgs = append(msgs, fmt.Sprintf("port %s is closed: %s (fix: %s)", p[0], p[1], p[2]))
+		}
+	}
+	return strings.Join(msgs, "; ")
+}
+
+func orElse(s, fallback string) string {
+	if s != "" {
+		return s
+	}
+	return fallback
+}
+
+// EnableFirewall opens SSH, web and panel ports, clears general blocks that other firewalls
+// put before ufw, turns ufw on with deny-incoming and checks that the panel ports are open.
 func EnableFirewall() error {
 	fwMu.Lock()
 	defer fwMu.Unlock()
@@ -241,9 +277,20 @@ func EnableFirewall() error {
 			return fmt.Errorf("could not open %s: %w", p, err)
 		}
 	}
-	_ = runUFW("default", "deny", "incoming")
-	_ = runUFW("default", "allow", "outgoing")
-	return runUFW("--force", "enable")
+	out, err := runFirewallGuard("fw_prepare")
+	if out != "" {
+		log.Printf("[AKpanel] firewall: %s", strings.ReplaceAll(out, "\n", "; "))
+	}
+	if err != nil {
+		return fmt.Errorf("the firewall could not be prepared: %s", orElse(out, err.Error()))
+	}
+	if out, err := runFirewallGuard("fw_enable"); err != nil {
+		return fmt.Errorf("%s", orElse(out, err.Error()))
+	}
+	if out, err := runFirewallGuard("fw_verify", "2083", "2087"); err != nil {
+		return fmt.Errorf("the firewall is on, but %s", orElse(firewallProblems(out), err.Error()))
+	}
+	return nil
 }
 
 // DisableFirewall turns ufw off.

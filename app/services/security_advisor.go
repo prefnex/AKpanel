@@ -103,6 +103,11 @@ func RunSecurityAdvisor() []AdvisorCheck {
 		if len(open) > 0 {
 			c.Detail += " Also reachable: " + strings.Join(open, ", ") + "."
 		}
+		// ufw can be on and still have no effect when another rule blocks before it.
+		if out, err := runFirewallGuard("fw_verify", "2083", "2087"); err != nil && out != "" {
+			c = check("firewall", "Network", "Firewall", "warning", "On, but "+firewallProblems(out)+".")
+			c.Fix = "firewall"
+		}
 		c.Link = "/security/firewall"
 		add(c)
 	}

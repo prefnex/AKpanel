@@ -4,6 +4,39 @@ All notable changes to AKpanel are listed here. Versions follow [Semantic Versio
 
 ## [Unreleased]
 
+### Added
+- **Server checks before the installer changes anything**: RAM, free disk space, ports used
+  by other programs (with the program's name) and outgoing port 25, which many providers
+  block. Blocking problems stop the installation; `--force` goes on anyway.
+
+### Fixed
+- **Panel unreachable after a "successful" install** on images that ship their own firewall
+  rules (Oracle Cloud's `-A INPUT -j REJECT`, a default-drop nftables table). Such rules are
+  evaluated before ufw, so `ufw allow` had no effect. The installer and *Security → Firewall*
+  now find ufw, firewalld, nftables and iptables (nft and legacy, IPv4 and IPv6), back up the
+  rules in `/var/backups/akpanel/firewall`, and remove only the general REJECT/DROP, live and
+  in the saved files. Docker, fail2ban and provider rules are kept. firewalld is stopped and
+  its open ports move to ufw.
+- The real SSH port is opened before the firewall is turned on, instead of always 22.
+- Running the installer again no longer changes the root password or replaces the list of
+  DNS zones; the zone of the server's own domain keeps its records.
+- Hostnames under suffixes such as `co.uk` or `com.eg` get the right DNS zone.
+- Debian 13: base packages failed to install because `software-properties-common` no longer
+  exists there. It is not needed any more.
+- Building from source downloads Go for the server's CPU, in the version `go.mod` asks for.
+
+### Changed
+- A step that fails is shown as failed with the reason, and the installer ends with exit code
+  1. The final check also looks at firewalls and listening ports, and prints the closed port,
+  the reason and the command that fixes it.
+- The installer compares the release with `checksums.txt` and refuses to install on a mismatch.
+- The installer lists the ports to open in the provider's own firewall (Oracle Security List,
+  AWS Security Group), which cannot be seen from inside the server.
+- Hostname SSL is requested only when DNS points to this server or a proxy in front of it, so
+  a missing record no longer costs up to two minutes. The hostname is looked up in the real
+  DNS, not in `/etc/hosts`. A second run keeps a certificate that is still valid.
+- The security advisor warns when the firewall is on but another rule blocks before it.
+
 ## [v0.8.0] - 2026-12-03
 
 ### Added

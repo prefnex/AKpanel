@@ -50,6 +50,10 @@ curl -fsSL https://github.com/prefnex/AKpanel/releases/download/v0.8.0/install.s
 
 Do not copy a binary from your PC onto an old VPS unless you are deliberately debugging.
 
+### What the installer checks first
+
+Before changing anything it checks RAM (stops under ~700 MB), free disk space (stops under 4 GB), ports already used by other programs, and outgoing port 25. If something blocks the installation, it stops and says what to fix. The port 25 check only opens a connection to public mail servers; it sends nothing.
+
 ### What the installer asks
 
 You can press Enter to skip identity fields.
@@ -71,6 +75,7 @@ Flags:
 bash install.sh --verbose    # noisy apt / service logs
 bash install.sh --rebuild    # wipe previous AKpanel bits, then install
 bash install.sh -y           # non-interactive (defaults)
+bash install.sh --force      # go on even if the server checks find a blocking problem
 ```
 
 Logs land in `/var/log/akpanel-install.log`.
