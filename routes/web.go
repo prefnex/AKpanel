@@ -69,6 +69,7 @@ func Web() {
 	registerVarnishRoutes(varnishService)
 	registerClientRoutes(clientController)
 	registerBackupsRoutes(controllers.NewBackupsController())
+	registerCWPImportRoutes(controllers.NewCWPImportController())
 
 	// Fallback must be registered last. Registering it before API routes can make
 	// the SPA shell swallow otherwise valid API requests in some route drivers.

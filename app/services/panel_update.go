@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -510,7 +511,9 @@ func runPanelUpdate(taskID, tag string, rollNodes bool) error {
 	if _, err := os.Stat(filepath.Join(files, "public", "build")); err != nil {
 		return fmt.Errorf("the bundle has no frontend build (public/build)")
 	}
-	ver := exec.Command(newBin, "--version")
+	verCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	ver := exec.CommandContext(verCtx, newBin, "--version")
 	ver.Dir = updateAppDir // the framework reads .env from here before main runs
 	out, err := ver.CombinedOutput()
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
@@ -859,6 +862,28 @@ func followUpdateHelper() {
 	}
 }
 
+// failInterruptedUpdates closes installs the panel stopped in the middle of, before the
+// installer took over: nothing works on them any more and nothing was replaced.
+func failInterruptedUpdates() {
+	reg := tasks.GetRegistry()
+	list, err := reg.ListActive(updateTaskKind)
+	if err != nil {
+		return
+	}
+	const msg = "the panel stopped before the installation began; nothing was changed. Start the update again"
+	for _, t := range list {
+		_ = reg.Fail(t.ID, msg, "✗ "+msg)
+		changeUpdateState(func(st *updateState) {
+			st.Last = &UpdateResult{TaskID: t.ID, From: PanelVersion, Status: "failed", Error: msg, Finished: time.Now().Unix()}
+			if st.Latest != nil {
+				st.Last.Tag = st.Latest.Tag // automatic installs do not try it again in a loop
+			}
+		})
+		Notify("update_failed", SevWarning, "An AKpanel update was interrupted",
+			fmt.Sprintf("AKpanel %s is still running: %s (Server → AKpanel updates).", PanelVersion, msg))
+	}
+}
+
 // ── Background check ─────────────────────────────────────────────────────────
 
 // StartPanelUpdater closes an install that was under way when the panel restarted, then
@@ -866,6 +891,8 @@ func followUpdateHelper() {
 func StartPanelUpdater() {
 	if readUpdateState().Pending != nil {
 		go followUpdateHelper()
+	} else {
+		failInterruptedUpdates()
 	}
 	resumeClusterRollout()
 	go func() {

@@ -186,6 +186,8 @@ func (m *MailPolicyService) applyAntiSpamLocked(s AntiSpamSettings) {
 	// spamass-milter produces the "Permission denied" Postfix logs on every inbound
 	// connection even when the daemon itself is running.
 	_ = os.MkdirAll("/var/spool/postfix/spamass", 0770)
+	// Ubuntu 26.04 refuses the socket owner below unless the filter's user is in that group.
+	_ = exec.Command("usermod", "-aG", "postfix", "spamass-milter").Run()
 	_ = exec.Command("chown", "spamass-milter:postfix", "/var/spool/postfix/spamass").Run()
 	_ = os.Chmod("/var/spool/postfix/spamass", 0770)
 	defaults := `# Managed by AKpanel

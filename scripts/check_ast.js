@@ -11,7 +11,7 @@ const globals = new Set([
   'Math', 'JSON', 'Date', 'Promise', 'Array', 'Object', 'String', 'Number', 'Boolean',
   'Error', 'RegExp', 'Map', 'Set', 'WeakMap', 'WeakSet', 'Symbol', 'parseInt', 'parseFloat',
   'isNaN', 'isFinite', 'alert', 'confirm', 'prompt', 'location', 'history',
-  'FormData', 'Blob', 'File', 'FileReader', 'URL', 'URLSearchParams', 'Headers', 'Request', 'Response',
+  'FormData', 'AbortController', 'Blob', 'File', 'FileReader', 'URL', 'URLSearchParams', 'Headers', 'Request', 'Response',
   'Event', 'CustomEvent', 'MessagePort', 'WebSocket', 'MutationObserver', 'ResizeObserver', 'IntersectionObserver',
   'React', 'process', 'global', 'module', 'require', 'exports', '__dirname', '__filename'
 ]);

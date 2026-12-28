@@ -32,7 +32,7 @@ export function MailboxPicker({ list, value, onChange, className = 'w-64' }) {
 export function useClientTask(id) {
   return useQuery({
     queryKey: ['client', 'task', id],
-    queryFn: () => api.get(`/api/client/tasks?id=${encodeURIComponent(id)}`).then((r) => r.data),
+    queryFn: () => api.poll(`/api/client/tasks?id=${encodeURIComponent(id)}`).then((r) => r.data),
     enabled: !!id,
     refetchInterval: (q) => (['completed', 'failed'].includes(q.state.data?.status) ? false : 1500),
   });

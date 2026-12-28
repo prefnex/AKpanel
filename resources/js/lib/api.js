@@ -33,7 +33,11 @@ function messageFrom(body, status) {
   return `Request failed (${status})`;
 }
 
-export async function request(url, { method = 'GET', body, headers, signal, raw = false } = {}) {
+// Reads give up a little after the server would (its own limit is 120 s).
+const READ_TIMEOUT = 130_000;
+const POLL_TIMEOUT = 10_000;
+
+export async function request(url, { method = 'GET', body, headers, signal, raw = false, timeout } = {}) {
   const h = new Headers(headers || {});
   const token = tokenFor(url);
   if (token && !h.has('Authorization')) h.set('Authorization', `Bearer ${token}`);
@@ -44,10 +48,29 @@ export async function request(url, { method = 'GET', body, headers, signal, raw 
     payload = JSON.stringify(body);
   }
 
-  const res = await fetch(url, { method, headers: h, body: payload, signal });
-  if (raw) return res;
-
-  const text = await res.text();
+  // Without a limit, a connection that dies silently (the server restarts, the network drops
+  // packets) leaves the request pending for good, and the page with it.
+  const limit = timeout ?? (method === 'GET' && !raw ? READ_TIMEOUT : 0);
+  const ctl = limit ? new AbortController() : null;
+  const abort = () => ctl.abort();
+  if (ctl && signal) {
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+  }
+  const timer = ctl ? setTimeout(abort, limit) : null;
+  let res;
+  let text;
+  try {
+    res = await fetch(url, { method, headers: h, body: payload, signal: ctl ? ctl.signal : signal });
+    if (raw) return res;
+    text = await res.text();
+  } catch (e) {
+    if (ctl?.signal.aborted && !signal?.aborted) throw new ApiError('The server did not answer in time', 0);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+  }
   let data = text;
   try {
     data = text ? JSON.parse(text) : null;
@@ -68,6 +91,8 @@ export async function request(url, { method = 'GET', body, headers, signal, raw 
 
 export const api = {
   get: (url, opts) => request(url, { ...opts, method: 'GET' }),
+  /** For status that is asked for again and again: gives up quickly, the next round tries anew. */
+  poll: (url, opts) => request(url, { timeout: POLL_TIMEOUT, ...opts, method: 'GET' }),
   post: (url, body, opts) => request(url, { ...opts, method: 'POST', body }),
   put: (url, body, opts) => request(url, { ...opts, method: 'PUT', body }),
   del: (url, body, opts) => request(url, { ...opts, method: 'DELETE', body }),

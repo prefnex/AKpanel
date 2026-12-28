@@ -66,6 +66,7 @@ const PanelUpdatePage = lazy(() => import('./components/security/PanelUpdatePage
 const NotificationsPage = lazy(() => import('./components/security/NotificationsPage'));
 const NotFoundPage = lazy(() => import('./components/NotFoundPage'));
 const BackupsPage = lazy(() => import('./pages/admin/backups/BackupsPage'));
+const CWPImportPage = lazy(() => import('./pages/admin/import/CWPImportPage'));
 
 function PageFallback() {
   return (
@@ -277,6 +278,7 @@ export default function App() {
           <Route path="/users" element={legacy(<UsersManager showToast={showToast} />)} />
           <Route path="/packages" element={legacy(<PackagesManager showToast={showToast} />)} />
           <Route path="/backups" element={<BackupsPage />} />
+          <Route path="/import/cwp" element={<CWPImportPage />} />
 
           <Route path="/webservers" element={<Navigate to="/webservers/select" replace />} />
           <Route path="/webservers/select" element={<WebServerModesPage />} />

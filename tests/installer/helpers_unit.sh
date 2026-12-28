@@ -25,6 +25,14 @@ check "psl private"   "$(registrable_domain p.me.duckdns.org)" me.duckdns.org
 check "unknown tld"   "$(registrable_domain a.b.lan)" b.lan
 check "single label"  "$(registrable_domain server)" server
 
+# Swap: RAM, existing swap, free disk
+check "swap 1 GB RAM"          "$(swap_plan 955 0 20000)" 2048
+check "swap 8 GB RAM"          "$(swap_plan 7900 0 80000)" 4096
+check "swap already there"     "$(swap_plan 955 2047 20000)" 0
+check "swap small one there"   "$(swap_plan 955 500 20000)" 2048
+check "swap little disk"       "$(swap_plan 955 0 6000)" 1000
+check "swap no room"           "$(swap_plan 955 0 5300)" 0
+
 # DNS zones
 json() { python3 -c "import json;print(' '.join(z['domain'] for z in json.load(open('$T/z.json'))))"; }
 add() { echo "  {\"domain\": \"$1\", \"records\": []}" | dns_zones_add "$T/z.json"; }

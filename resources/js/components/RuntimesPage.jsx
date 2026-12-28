@@ -13,7 +13,7 @@ import { api } from '@/lib/api';
 function useRuntimeTask(id) {
   return useQuery({
     queryKey: ['runtimes', 'task', id],
-    queryFn: () => api.get(`/api/runtimes/task?id=${encodeURIComponent(id)}`).then((r) => r.data),
+    queryFn: () => api.poll(`/api/runtimes/task?id=${encodeURIComponent(id)}`).then((r) => r.data),
     enabled: !!id,
     refetchInterval: (q) => (['completed', 'failed'].includes(q.state.data?.status) ? false : 1500),
   });

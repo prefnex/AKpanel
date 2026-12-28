@@ -98,6 +98,17 @@ func (c *ClientController) Login(ctx http.Context) http.Response {
 				}
 			}
 
+			// 3. An account imported from another panel still has its Linux password hash.
+			if !valid && services.VerifyCryptHash(u.PasswordHash, req.Password) {
+				valid = true
+				if facades.Hash() != nil {
+					if h, err := facades.Hash().Make(req.Password); err == nil {
+						u.PasswordHash = h
+						_ = c.userService.SaveUser(u)
+					}
+				}
+			}
+
 			if valid {
 				if u.Status == "suspended" && !services.IsLimitSuspension(&u) {
 					return ctx.Response().Status(403).Json(http.Json{

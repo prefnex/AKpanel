@@ -298,8 +298,22 @@ func main() {
 		return
 	}
 
+	if len(os.Args) > 1 && os.Args[1] == "--server-defaults" {
+		// Used by install.sh, which shows the FAIL and NOTE lines.
+		r := services.SetupServerDefaults()
+		for _, m := range r.Failures {
+			fmt.Println("FAIL|" + m)
+		}
+		for _, m := range r.Notes {
+			fmt.Println("NOTE|" + m)
+		}
+		fmt.Println("DONE|")
+		return
+	}
+
 	services.EnsurePanelMariaDB()
 	app := bootstrap.Boot()
+	go services.KeepDiskQuotaOn()
 
 	tlsConfig := &tls.Config{
 		GetCertificate: getHostCertificate,

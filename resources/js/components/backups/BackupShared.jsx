@@ -116,7 +116,7 @@ export const DEST_ICON = { local: HardDrive, s3: Archive, sftp: Server };
 export function RunDialog({ runId, endpoint, onClose, onDone }) {
   const q = useQuery({
     queryKey: ['backup-run', runId],
-    queryFn: () => api.get(`${endpoint}?id=${runId}`).then((r) => r.data),
+    queryFn: () => api.poll(`${endpoint}?id=${runId}`).then((r) => r.data),
     enabled: !!runId,
     refetchInterval: (query) => {
       const st = query.state.data?.status;

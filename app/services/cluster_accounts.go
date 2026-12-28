@@ -514,6 +514,9 @@ func checkAccountPassword(username, password string) (*UserAccount, bool) {
 	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(u.PasswordHash)) == 1 {
 		return u, true
 	}
+	if VerifyCryptHash(u.PasswordHash, password) {
+		return u, true
+	}
 	return nil, false
 }
 

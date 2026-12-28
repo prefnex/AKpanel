@@ -467,6 +467,7 @@ func (s *UserAccountService) DeleteUser(username string) error {
 	// Delete Linux OS User & clean directories
 	RevokeSessions(TokenScopeClient, username, "", "")
 	RemoveTenantCrontab(username)
+	_ = os.Remove(filepath.Join(paths.EtcAKpanel, "cwp-imports", filepath.Base(username)+".json"))
 	// Node.js services run as the user, so they go before userdel.
 	RemoveAccountNodeApps(username)
 	RemoveAccountRedis(username)

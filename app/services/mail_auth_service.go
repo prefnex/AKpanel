@@ -701,6 +701,10 @@ mail_location = maildir:~/Maildir
 mail_privileged_group = vmail
 %s`, dovecotSSOPasswdFile, uid, gid, authWorker)
 	}
+	// Mailboxes imported from CWP keep their MD5-CRYPT password, which 2.4 refuses by default.
+	if raw, err := os.ReadFile("/etc/dovecot/akpanel-passwd"); err == nil && strings.Contains(string(raw), ":{MD5-CRYPT}") {
+		authWorker = "auth_allow_weak_schemes = yes\n" + authWorker
+	}
 	return fmt.Sprintf(`# AKpanel virtual mailboxes (Dovecot 2.4 syntax).
 auth_master_user_separator = *
 

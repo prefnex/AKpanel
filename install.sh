@@ -3,6 +3,8 @@
 #  🚀 AKpanel - Official High-Performance Linux Hosting Panel Installer
 # ==============================================================================
 
+# cloud-init runs scripts without HOME, and acme.sh installs itself there.
+export HOME="${HOME:-/root}"
 set +e
 
 # Default Settings
@@ -512,6 +514,83 @@ akp_service_ok() {
     for i in 1 2 3 4 5; do pgrep -x "$1" >/dev/null 2>&1 && return 0; sleep 1; done
     return 1
 }
+# swap_plan RAM_MB SWAP_MB FREE_MB — size in MB of the swap file to add, 0 for none. 5 GB of
+# disk stay free for the packages and the first sites.
+swap_plan() {
+    local want=2048 room=$(($3 - 5000))
+    [ "$2" -ge 900 ] && { echo 0; return; }
+    [ "$1" -ge 7000 ] && want=4096
+    [ "$room" -lt "$want" ] && want=$room
+    [ "$want" -lt 512 ] && want=0
+    echo "$want"
+}
+
+# setup_swap — adds a swap file when the server has little or no swap.
+setup_swap() {
+    local file=/swapfile.akpanel ram swap free size fs
+    # A container uses the host's swap and cannot add its own.
+    systemd-detect-virt --container --quiet 2>/dev/null && return 0
+    if [ -f "$file" ] && ! grep -q "^$file " /proc/swaps; then
+        swapon "$file" >> "$LOG_FILE" 2>&1 || rm -f "$file"
+    fi
+    ram=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)
+    swap=$(awk '/^SwapTotal:/ {print int($2 / 1024)}' /proc/meminfo)
+    free=$(df -Pm / | awk 'NR == 2 {print $4}')
+    size=$(swap_plan "${ram:-0}" "${swap:-0}" "${free:-0}")
+    if [ "$size" -gt 0 ] && [ ! -f "$file" ]; then
+        fs=$(findmnt -nro FSTYPE -T /)
+        case "$fs" in
+            ext4|ext3|xfs) ;;
+            *) akp_note "No swap was added: a swap file on ${fs:-this filesystem} needs manual setup"; return 0 ;;
+        esac
+        # fallocate takes no time; where swapon refuses such a file, write it in full.
+        if ! { (umask 077; fallocate -l "${size}M" "$file") && mkswap "$file" && swapon "$file"; } >> "$LOG_FILE" 2>&1 \
+            && ! { rm -f "$file"; (umask 077; dd if=/dev/zero of="$file" bs=1M count="$size" status=none) \
+                && mkswap "$file" && swapon "$file"; } >> "$LOG_FILE" 2>&1; then
+            rm -f "$file"
+            akp_note "A swap file could not be added (details in ${LOG_FILE})"
+            return 0
+        fi
+        echo "Added ${size} MB of swap in ${file}" >> "$LOG_FILE"
+    fi
+    if [ -f "$file" ]; then
+        # nofail: the server starts even when the file is gone.
+        grep -q "^$file[[:space:]]" /etc/fstab || {
+            [ -z "$(tail -c1 /etc/fstab)" ] || echo >> /etc/fstab
+            echo "$file none swap sw,nofail 0 0" >> /etc/fstab
+        }
+        # Swap is a safety net here, not a place for services that are in use.
+        echo "vm.swappiness = 10" > /etc/sysctl.d/60-akpanel-swap.conf
+        sysctl -q -p /etc/sysctl.d/60-akpanel-swap.conf >> "$LOG_FILE" 2>&1 || true
+    fi
+}
+
+# mariadb_conf RAM_MB — same table as mariaDBConf in app/services/server_defaults.go, which
+# rewrites the file when the panel starts. A Go test compares the two.
+mariadb_conf() {
+    local ram=$1 pool=192 conns=80 tables=400
+    if [ "$ram" -ge 56000 ]; then pool=16384 conns=500 tables=4000
+    elif [ "$ram" -ge 28000 ]; then pool=8192 conns=400 tables=4000
+    elif [ "$ram" -ge 14000 ]; then pool=4096 conns=300 tables=2000
+    elif [ "$ram" -ge 7000 ]; then pool=2048 conns=200 tables=2000
+    elif [ "$ram" -ge 3500 ]; then pool=768 conns=150 tables=1000
+    elif [ "$ram" -ge 1700 ]; then pool=256 conns=100 tables=400
+    fi
+    cat << MYCNF
+# Managed by AKpanel, sized for this server's memory. Edits are overwritten: put your own
+# settings in 99-zzz-custom.cnf in this folder.
+[mysqld]
+bind-address = 127.0.0.1
+skip-name-resolve
+innodb_file_per_table = 1
+innodb_buffer_pool_size = ${pool}M
+innodb_flush_log_at_trx_commit = 2
+max_connections = ${conns}
+table_open_cache = ${tables}
+performance_schema = OFF
+skip-log-bin
+MYCNF
+}
 # <<< akpanel-install-helpers --------------------------------------------------
 
 # >>> akpanel-preflight --------------------------------------------------------
@@ -535,7 +614,7 @@ pf_memory() {
     if [ "$ram" -lt 700 ]; then
         pf_block "Only ${ram} MB of RAM. AKpanel needs at least 1 GB (2 GB recommended)."
     elif [ "$ram" -lt 1700 ] && [ "${swap:-0}" -lt 900 ]; then
-        pf_warn "${ram} MB of RAM and ${swap:-0} MB of swap: services may be killed under load. Add 1-2 GB of swap, or use a server with 2 GB of RAM."
+        pf_warn "${ram} MB of RAM and ${swap:-0} MB of swap: tight for hosting. The installer adds swap where it can; 2 GB of RAM is recommended."
     fi
 }
 
@@ -1885,6 +1964,9 @@ run_task "Checking system requirements & arch" 0 15 task_step1
 # ------------------------------------------------------------------------------
 task_step2() {
     export DEBIAN_FRONTEND=noninteractive
+    # Before the packages: on 1 GB of RAM apt itself can run out of memory.
+    akp_progress 16 "Checking swap"
+    setup_swap
     local APT_OPTS="-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
 
     if [ "$VERBOSE" = true ]; then
@@ -1892,12 +1974,14 @@ task_step2() {
         apt-get install $APT_OPTS \
             curl wget git unzip zip tar sudo procps net-tools \
             sqlite3 libsqlite3-dev build-essential ca-certificates gnupg lsb-release ufw acl iproute2 publicsuffix \
+            cron fail2ban python3-systemd unattended-upgrades quota \
             || akp_fail "Base packages could not be installed (apt)"
     else
         akp_crawl 16 24 "Refreshing apt indexes" apt-get update -y || true
         akp_crawl 24 35 "Installing base utilities" apt-get install $APT_OPTS \
             curl wget git unzip zip tar sudo procps net-tools \
             sqlite3 libsqlite3-dev build-essential ca-certificates gnupg lsb-release ufw acl iproute2 publicsuffix \
+            cron fail2ban python3-systemd unattended-upgrades quota \
             || akp_fail "Base packages could not be installed (apt)"
     fi
 }
@@ -2036,18 +2120,7 @@ task_step4() {
     MYSQL_PANEL_PASS=$(tr -d '\n' < /etc/akpanel/secrets/mysql_akpanel)
 
     mkdir -p /etc/mysql/mariadb.conf.d /var/lib/akpanel/replica/json
-    cat > /etc/mysql/mariadb.conf.d/99-akpanel.cnf << 'MYCNF'
-[mysqld]
-bind-address = 127.0.0.1
-skip-name-resolve
-innodb_file_per_table = 1
-innodb_buffer_pool_size = 192M
-innodb_flush_log_at_trx_commit = 2
-max_connections = 80
-table_open_cache = 400
-performance_schema = OFF
-skip-log-bin
-MYCNF
+    mariadb_conf "$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo)" > /etc/mysql/mariadb.conf.d/99-akpanel.cnf
     systemctl restart mariadb >> "$LOG_FILE" 2>&1 || service mariadb restart >> "$LOG_FILE" 2>&1 || true
     sleep 2
 
@@ -2210,6 +2283,13 @@ run_task "Configuring phpMyAdmin SSO & security" 60 75 task_step4
 # ------------------------------------------------------------------------------
 # STEP 5: Deploying Binary & Systemd (90%)
 # ------------------------------------------------------------------------------
+# akpanel_cli ARGS — runs the panel program with the settings its service gets.
+akpanel_cli() {
+    ( cd /opt/akpanel || exit 1
+      set -a; . /etc/akpanel/akpanel.env; set +a
+      exec timeout 300 /usr/local/bin/akpanel "$@" )
+}
+
 task_step5() {
     if [ -f "$(pwd)/main.go" ] && [ -f "$(pwd)/go.mod" ]; then
         PROJECT_ROOT="$(pwd)"
@@ -2405,7 +2485,7 @@ EOF
         # only repairs them from background goroutines and the first /webmail or
         # /phpmyadmin click returns 502.
         akp_progress 87 "Bootstrapping webmail & phpMyAdmin"
-        cd "$PROJECT_ROOT" && /usr/local/bin/akpanel --bootstrap-services >> "$LOG_FILE" 2>&1
+        cd "$PROJECT_ROOT" && akpanel_cli --bootstrap-services >> "$LOG_FILE" 2>&1
         BOOTSTRAP_RC=$?
         if [ "$BOOTSTRAP_RC" -ne 0 ]; then
             akp_fail "Setting up mail, webmail or phpMyAdmin reported errors (akpanel --bootstrap-services)"
@@ -2475,6 +2555,22 @@ setup_firewall() {
     ufw deny 3306/tcp comment "MariaDB localhost only" >> "$LOG_FILE" 2>&1 || akp_fail "ufw could not close 3306/tcp"
 
     out=$(fw_enable) || akp_fail "Firewall: $out"
+}
+
+# setup_server_defaults — fail2ban, security updates and disk quotas. The panel's own code
+# does it, so its pages show and change the same settings.
+setup_server_defaults() {
+    local out line
+    out=$(akpanel_cli --server-defaults 2>> "$LOG_FILE")
+    echo "$out" >> "$LOG_FILE"
+    while IFS= read -r line; do
+        case "$line" in
+            FAIL\|*) akp_fail "${line#*|}" ;;
+            NOTE\|*) akp_note "${line#*|}" ;;
+        esac
+    done <<< "$out"
+    echo "$out" | grep -q '^DONE|' \
+        || akp_fail "fail2ban, security updates and disk quotas could not be set up (akpanel --server-defaults)"
 }
 
 task_step6() {
@@ -2599,7 +2695,10 @@ MOTD_EOF
         systemctl restart akpanel >> "$LOG_FILE" 2>&1 || true
     fi
 
-    akp_progress 95 "Panel hostname, BIND zone, SSL"
+    akp_progress 95 "fail2ban, security updates, disk quotas"
+    setup_server_defaults
+
+    akp_progress 96 "Panel hostname, BIND zone, SSL"
     configure_panel_identity
     write_install_metadata
     akp_progress 100 "Install complete"

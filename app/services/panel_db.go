@@ -68,18 +68,7 @@ func writeMariaDBHardening() {
 		dir = "/etc/mysql/conf.d"
 	}
 	_ = os.MkdirAll(dir, 0755)
-	body := `[mysqld]
-bind-address = 127.0.0.1
-skip-name-resolve
-innodb_file_per_table = 1
-innodb_buffer_pool_size = 192M
-innodb_flush_log_at_trx_commit = 2
-max_connections = 80
-table_open_cache = 400
-performance_schema = OFF
-skip-log-bin
-`
-	if writeIfChanged(filepath.Join(dir, "99-akpanel.cnf"), body, 0644) {
+	if writeIfChanged(filepath.Join(dir, "99-akpanel.cnf"), mariaDBConf(totalRAMMB()), 0644) {
 		runTimeout(20*time.Second, "systemctl", "restart", "mariadb")
 	}
 }

@@ -4,6 +4,43 @@ All notable changes to AKpanel are listed here. Versions follow [Semantic Versio
 
 ## [Unreleased]
 
+### Added
+- **Import from CWP** (*Accounts → Import from CWP*), one account or many:
+  - From a **running CWP server** over SSH: files, databases with their users, mailboxes and
+    messages, forwarders, addon domains and subdomains, DNS records, FTP logins, scheduled jobs,
+    certificates and PHP versions. Panel, SSH, FTP, database and mailbox passwords keep working.
+    The CWP server is only read, and its login is not stored.
+  - From a **CWP backup file or folder** on this server, with database dumps in it or apart.
+    Database users are recreated from the sites' own configuration (WordPress, Laravel, Joomla).
+  - Importing an account again copies what changed, for the last step before the DNS switch.
+  - Each account ends with a list of what still needs attention. Scheduled jobs arrive switched off.
+- The installer now sets up what used to need a click in the panel or manual work:
+  - **fail2ban** for SSH, panel, mail and FTP sign-ins.
+  - **Automatic security updates** (no automatic restart of the server).
+  - **Swap**: a 2-4 GB file when the server has less than 900 MB of it and enough free disk.
+  - **Disk quotas** on ext4: a full account can no longer write, instead of only being
+    suspended afterwards. On Ubuntu cloud kernels the missing quota module is installed, also
+    after a kernel update. XFS, containers and other filesystems get a note.
+- Running the installer again leaves fail2ban and automatic updates off if you turned them off.
+
+### Changed
+- MariaDB's memory and connection limits follow the server's RAM instead of a fixed 192 MB and
+  80 connections. Existing servers with 1.7 GB of RAM or more get this with the update, and
+  MariaDB restarts once. Your own settings go in `99-zzz-custom.cnf`.
+
+### Fixed
+- **AKpanel updates page stayed on "updating"** after the update had finished, when the browser's
+  connection hung during the restart, or showed only an error while the panel was restarting. It
+  now says that it is waiting, reconnects, and loads the new version. Progress of other
+  background tasks (backups, runtimes, mail import) had the same problem.
+- An update the panel was stopped in the middle of is reported as failed instead of running forever.
+- fail2ban watches mail sign-ins on servers without `/var/log/mail.log` (Debian 12 and 13), and
+  SSH sign-ins with OpenSSH 9.8 and later. Failed IMAP/POP3 sign-ins on Dovecot 2.4 count too,
+  and the week-long ban for repeat offenders works (it read the wrong log).
+- SSL certificates could not be issued on images without `cron`: the installer now installs it.
+  Nor when the installer ran from cloud-init, which sets no `HOME`.
+- Ubuntu 26.04: the spam filter (`spamass-milter`) did not start.
+
 ## [v0.9.1] - 2026-12-28
 
 ### Security

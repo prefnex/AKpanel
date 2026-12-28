@@ -477,6 +477,16 @@ func LogPanelAuthFailure(scope, user, ip string) {
 	fmt.Fprintf(f, "%s AKpanel %s sign-in failed for %s from %s\n", time.Now().Format("2006-01-02T15:04:05"), scope, safeUser, ip)
 }
 
+// f2bDovecotFilter adds the message of Dovecot 2.4 (Debian 13, Ubuntu 26.04), which
+// fail2ban's own filter does not know.
+const f2bDovecotFilter = `# Managed by AKpanel
+[INCLUDES]
+before = dovecot.conf
+[Definition]
+failregex = %(known/failregex)s
+            ^Login aborted: [^\(]+ \(auth failed, \d+ attempts(?: in \d+ secs)?\) \(auth_failed\): user=<[^>]*>,(?: method=\S+,)? rip=<HOST>,
+`
+
 // ApplyFail2ban writes the jails (SSH, panel sign-ins, mail, FTP and repeat offenders) and
 // restarts fail2ban.
 func ApplyFail2ban(s F2BSettings) error {
@@ -491,19 +501,22 @@ func ApplyFail2ban(s F2BSettings) error {
 	}
 	_ = os.MkdirAll("/etc/fail2ban/filter.d", 0755)
 	_ = os.WriteFile("/etc/fail2ban/filter.d/akpanel.conf", []byte("# Managed by AKpanel\n[Definition]\nfailregex = ^\\s*AKpanel \\w+ sign-in failed for \\S+ from <HOST>\\s*$\nignoreregex =\n"), 0644)
+	_ = os.WriteFile("/etc/fail2ban/filter.d/akpanel-dovecot.conf", []byte(f2bDovecotFilter), 0644)
 	_ = os.MkdirAll("/var/log/akpanel", 0700)
 	if f, err := os.OpenFile(panelAuthLog, os.O_CREATE|os.O_WRONLY, 0600); err == nil {
 		f.Close()
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Managed by AKpanel (Security → Firewall)\n[DEFAULT]\nbantime = %dm\nfindtime = %dm\nmaxretry = %d\nbanaction = ufw\nignoreip = 127.0.0.1/8 ::1\n\n", s.BanMinutes, s.FindMinutes, s.MaxRetry)
-	fmt.Fprintf(&b, "[sshd]\nenabled = true\nport = %d\nbackend = systemd\n\n", CurrentSSHPort())
+	// The unit is ssh on Debian and Ubuntu; matching by unit also covers sshd-session, the
+	// process that logs since OpenSSH 9.8.
+	fmt.Fprintf(&b, "[sshd]\nenabled = true\nport = %d\nbackend = systemd\nfilter = sshd[journalmatch=\"_SYSTEMD_UNIT=ssh.service + _SYSTEMD_UNIT=sshd.service\"]\n\n", CurrentSSHPort())
 	fmt.Fprintf(&b, "[akpanel]\nenabled = true\nport = 80,443,2083,2087\nfilter = akpanel\nlogpath = %s\nbackend = auto\n\n", panelAuthLog)
-	if _, err := os.Stat("/var/log/mail.log"); err == nil {
-		b.WriteString("[postfix-sasl]\nenabled = true\nbackend = auto\nlogpath = /var/log/mail.log\n\n[dovecot]\nenabled = true\nbackend = auto\nlogpath = /var/log/mail.log\n\n")
-	}
+	// From the journal, which every supported release has; /var/log/mail.log needs rsyslog.
+	b.WriteString("[postfix-sasl]\nenabled = true\nbackend = systemd\nfilter = postfix[mode=auth, journalmatch=\"_SYSTEMD_UNIT=postfix.service + _SYSTEMD_UNIT=postfix@-.service\"]\n\n")
+	b.WriteString("[dovecot]\nenabled = true\nbackend = systemd\nfilter = akpanel-dovecot[journalmatch=\"_SYSTEMD_UNIT=dovecot.service\"]\n\n")
 	if s.Recidive {
-		b.WriteString("[recidive]\nenabled = true\nbantime = 7d\nfindtime = 1d\nmaxretry = 3\n")
+		b.WriteString("[recidive]\nenabled = true\nbackend = auto\nlogpath = /var/log/fail2ban.log\nbantime = 7d\nfindtime = 1d\nmaxretry = 3\n")
 	}
 	_ = os.MkdirAll("/etc/fail2ban/jail.d", 0755)
 	_ = os.Remove("/etc/fail2ban/jail.d/akpanel-sshd.conf") // replaced by this file

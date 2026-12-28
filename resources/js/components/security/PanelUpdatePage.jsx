@@ -28,7 +28,7 @@ function when(ts) {
 
 export default function PanelUpdatePage() {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ['panel-update'], queryFn: () => api.get('/api/panel-update').then((r) => r.data), refetchInterval: 30000 });
+  const q = useQuery({ queryKey: ['panel-update'], queryFn: () => api.poll('/api/panel-update').then((r) => r.data), refetchInterval: (s) => (s.state.data?.busy || s.state.status === 'error' ? 3000 : 30000) });
   const [taskID, setTaskID] = useState('');
   const [rolloutID, setRolloutID] = useState('');
   const [confirm, setConfirm] = useState(null);
@@ -40,6 +40,14 @@ export default function PanelUpdatePage() {
   useEffect(() => { if (d?.task_id && !taskID) setTaskID(d.task_id); }, [d, taskID]);
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['panel-update'] });
+  // The new version comes with its own interface: load it.
+  const installed = (t) => {
+    refresh();
+    if (t?.status === 'completed') {
+      toast.success('Update installed. Loading the new version…');
+      setTimeout(() => window.location.reload(), 2500);
+    }
+  };
   const op = useMutation({
     mutationFn: ({ name, body }) => api.post(`/api/panel-update/${name}`, body || {}),
     onSuccess: (r, v) => {
@@ -51,8 +59,9 @@ export default function PanelUpdatePage() {
     onError: (e) => toast.error(e.message, { duration: 12000 }),
   });
 
-  if (q.isLoading || !form) return <Skeleton className="h-96" />;
-  if (q.isError) return <Card className="p-6 text-sm text-destructive">{q.error.message}</Card>;
+  // The panel restarts during an install: keep what is on screen until it answers again.
+  if (q.isError && !d) return <Card className="p-6 text-sm text-destructive">{q.error.message}</Card>;
+  if (!d || !form) return <Skeleton className="h-96" />;
 
   const latest = d.latest;
   const primary = d.role === 'primary';
@@ -67,7 +76,7 @@ export default function PanelUpdatePage() {
         actions={<Button variant="outline" onClick={() => op.mutate({ name: 'check' })} disabled={op.isPending}><RefreshCw />Check now</Button>}
       />
 
-      <AdminTask id={taskID} onDone={refresh} />
+      <AdminTask id={taskID} onDone={installed} />
 
       <Card className="space-y-4 p-5">
         <div className="flex flex-wrap items-center gap-3">

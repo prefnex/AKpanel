@@ -54,6 +54,14 @@ Do not copy a binary from your PC onto an old VPS unless you are deliberately de
 
 Before changing anything it checks RAM (stops under ~700 MB), free disk space (stops under 4 GB), ports already used by other programs, and outgoing port 25. If something blocks the installation, it stops and says what to fix. The port 25 check only opens a connection to public mail servers; it sends nothing.
 
+### What it sets up on its own
+
+fail2ban, automatic security updates (without automatic restarts), a swap file when there is little swap, MariaDB sized for the server's RAM, and disk quotas on ext4. When a server cannot have quotas (containers, XFS without `uquota`), the installer says so and the panel still suspends accounts over their plan.
+
+### Moving from CWP
+
+Open **Accounts → Import from CWP** and sign in to the old server as root, or give the path of a CWP backup on this server. Test the sites, import the same accounts once more to bring over the latest changes, then point the DNS here.
+
 ### What the installer asks
 
 You can press Enter to skip identity fields.
