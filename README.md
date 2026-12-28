@@ -2,7 +2,7 @@
 
 A Linux hosting control panel you actually run on a VPS: websites, DNS, mail, FTP, PHP, and databases — with a root admin desk and a separate panel for each customer.
 
-It is early software (`v0.9.1`). Treat a **clean Ubuntu VPS** as the real test environment, not a laptop and not an old server you keep patching.
+It is early software (`v0.10.0`). Treat a **clean Ubuntu VPS** as the real test environment, not a laptop and not an old server you keep patching.
 
 ---
 
@@ -45,7 +45,7 @@ curl -fsSL https://github.com/prefnex/AKpanel/releases/latest/download/install.s
 This always installs the **latest release**: the script downloads `akpanel_<version>_linux_<amd64|arm64>.tar.gz` from that same release. To install a specific version instead:
 
 ```bash
-curl -fsSL https://github.com/prefnex/AKpanel/releases/download/v0.9.1/install.sh | AKPANEL_VERSION=v0.9.1 bash
+curl -fsSL https://github.com/prefnex/AKpanel/releases/download/v0.10.0/install.sh | AKPANEL_VERSION=v0.10.0 bash
 ```
 
 Do not copy a binary from your PC onto an old VPS unless you are deliberately debugging.
@@ -59,6 +59,8 @@ Before changing anything it checks RAM (stops under ~700 MB), free disk space (s
 fail2ban, automatic security updates (without automatic restarts), a swap file when there is little swap, MariaDB sized for the server's RAM, and disk quotas on ext4. When a server cannot have quotas (containers, XFS without `uquota`), the installer says so and the panel still suspends accounts over their plan.
 
 ### Moving from CWP
+
+Experimental: not tested against a real CWP server yet. Keep the old server until you have checked every site.
 
 Open **Accounts → Import from CWP** and sign in to the old server as root, or give the path of a CWP backup on this server. Test the sites, import the same accounts once more to bring over the latest changes, then point the DNS here.
 
@@ -255,6 +257,6 @@ Local `npm run build` writes into `public/build/`. Do not run `nginx -t` / `syst
 
 ## Support and honesty
 
-This is `v0.9.1`. Expect sharp edges. Report issues with: Ubuntu version, web profile, hostname, and the installer log. Issues and releases: [github.com/prefnex/AKpanel](https://github.com/prefnex/AKpanel).
+This is `v0.10.0`. Expect sharp edges. Report issues with: Ubuntu version, web profile, hostname, and the installer log. Issues and releases: [github.com/prefnex/AKpanel](https://github.com/prefnex/AKpanel).
 
 If something failed halfway, start over on a clean VPS rather than hand-editing five config trees. That is how the panel is meant to be tested.

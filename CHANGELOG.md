@@ -2,10 +2,15 @@
 
 All notable changes to AKpanel are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [v0.10.0] - 2026-12-28
+
+On the update from v0.9.1 or older the updates page may still stay on "updating": refresh it after
+a minute. The fix is part of this version.
 
 ### Added
-- **Import from CWP** (*Accounts → Import from CWP*), one account or many:
+- **Import from CWP, experimental** (*Accounts → Import from CWP*), one account or many. It was
+  tested against a simulated CWP server, not a real one yet: check every site before you switch
+  its DNS, and keep the old server until then.
   - From a **running CWP server** over SSH: files, databases with their users, mailboxes and
     messages, forwarders, addon domains and subdomains, DNS records, FTP logins, scheduled jobs,
     certificates and PHP versions. Panel, SSH, FTP, database and mailbox passwords keep working.

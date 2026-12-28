@@ -30,6 +30,9 @@ func TestCompareReleaseTags(t *testing.T) {
 			t.Errorf("compare(%s,%s) = %d,%v; want %d,%v", c.a, c.b, got, ok, c.want, c.ok)
 		}
 	}
+	if !updateAvailable("v0.9.1", "v0.10.0") || updateAvailable("v0.10.0", "v0.9.1") {
+		t.Fatal("v0.10.0 is newer than v0.9.1")
+	}
 	if updateAvailable("dev", "v1.0.0") {
 		t.Error("a dev build must not be offered automatic updates")
 	}
